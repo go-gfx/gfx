@@ -19,7 +19,24 @@ type Rasterizer struct {
 	cov []float64 // coverage accumulator
 	so  strokeOut // the pieces one stroke is made of
 	sc  sweep     // the working set of one coverage scan
+
+	edgeBudget int // stroke edge ceiling; zero means DefaultStrokeEdgeBudget
 }
+
+// SetEdgeBudget sets how many edges one Stroke may build before it stops
+// adding pieces (zero restores [DefaultStrokeEdgeBudget]). A stroke that hit
+// the ceiling is drawn without its remaining pieces and [Rasterizer.Truncated]
+// reports true. Memory and time of a stroke are bounded by this number and the
+// surface, never by the values in the path or the dash pattern.
+func (rz *Rasterizer) SetEdgeBudget(n int) { rz.edgeBudget = n }
+
+// EdgeCount is how many edges the last Stroke built: the cost a caller with a
+// work budget charges for it.
+func (rz *Rasterizer) EdgeCount() int { return len(rz.so.edges) }
+
+// Truncated reports whether the last Stroke ran out of its edge budget and so
+// omits some of its pieces.
+func (rz *Rasterizer) Truncated() bool { return rz.so.truncated }
 
 // SetStop installs a function polled once before every pixel row of a Fill or
 // Stroke; when it returns true the scan stops there, the rows not yet reached

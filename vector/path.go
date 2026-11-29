@@ -188,11 +188,32 @@ type subpath struct {
 	closed bool
 }
 
+// maxCoord is the largest coordinate magnitude a path may carry. Past it a
+// float64 loses whole pixels, and sums and products of coordinates head for
+// infinity, so the arithmetic downstream (edge crossings, box clamping) has no
+// meaning. A path with a coordinate that is NaN, infinite or past it draws
+// nothing.
+const maxCoord = 1e18
+
+// finite reports whether every coordinate of the path is usable.
+func (p *Path) finite() bool {
+	ok := func(v float64) bool { return v >= -maxCoord && v <= maxCoord } // false for NaN
+	for _, s := range p.segs {
+		if !ok(s.x) || !ok(s.y) || !ok(s.cx1) || !ok(s.cy1) || !ok(s.cx2) || !ok(s.cy2) {
+			return false
+		}
+	}
+	return true
+}
+
 // flatten converts the recorded commands into flattened contours, subdividing
 // beziers until each segment is within tol of the true curve. A drawing command
 // issued before any MoveTo implicitly starts a sub-path at the current point
 // (initially the origin); a Close before any point is a no-op.
 func (p *Path) flatten(tol float64) []subpath {
+	if !p.finite() {
+		return nil
+	}
 	var out []subpath
 	var cur *subpath
 	var cx, cy float64 // current point

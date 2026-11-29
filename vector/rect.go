@@ -56,16 +56,19 @@ func (r Rect) Box(clampW, clampH int) (ox, oy, w, h int, ok bool) {
 // one in either direction.
 func (r Rect) Whole(clampW, clampH int) (ox, oy, w, h int, ok bool) {
 	// Horizontally a pixel is whole when the rectangle spans it edge to edge.
-	x0 := int(math.Ceil(r.X0))
-	x1 := int(math.Floor(r.X1))
+	if math.IsNaN(r.X0) || math.IsNaN(r.X1) || math.IsNaN(r.Y0) || math.IsNaN(r.Y1) {
+		return 0, 0, 0, 0, false
+	}
+	x0 := satInt(math.Ceil(r.X0))
+	x1 := satInt(math.Floor(r.X1))
 	// Vertically it is whole when every sub-scanline of it is inside, and
 	// they sit at y+(s+0.5)/pathSS: the first is at y+0.5/pathSS and the last
 	// at y+1-0.5/pathSS, so the row is whole when those two are.
 	const half = 0.5 / pathSS
 	// Row y is whole when its first sub-scanline, at y+half, is at or past
 	// Y0, and its last, at y+1-half, is before Y1.
-	y0 := int(math.Ceil(r.Y0 - half))
-	y1 := int(math.Ceil(r.Y1 - 1 + half))
+	y0 := satInt(math.Ceil(r.Y0 - half))
+	y1 := satInt(math.Ceil(r.Y1 - 1 + half))
 	if x0 < 0 {
 		x0 = 0
 	}

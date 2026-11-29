@@ -27,14 +27,34 @@ type crossing struct {
 	dir int
 }
 
+// satInt converts a float to an int, saturating at +-2^30 and mapping NaN to 0.
+// A float outside the int range converts to an unspecified value in Go, and the
+// surfaces are far smaller than the limit (and fit a 32-bit int), so clamping
+// first changes no answer that matters.
+func satInt(f float64) int {
+	const lim = 1 << 30
+	switch {
+	case f != f:
+		return 0
+	case f > lim:
+		return lim
+	case f < -lim:
+		return -lim
+	}
+	return int(f)
+}
+
 // clampBox turns a float bounding box into an integer sub-box clamped to the
 // [0,clampW) x [0,clampH) surface, returning ok=false when nothing of it is
 // on-screen.
 func clampBox(minX, minY, maxX, maxY float64, clampW, clampH int) (ox, oy, w, h int, ok bool) {
-	ox = int(math.Floor(minX))
-	oy = int(math.Floor(minY))
-	x1 := int(math.Ceil(maxX))
-	y1 := int(math.Ceil(maxY))
+	if math.IsNaN(minX) || math.IsNaN(minY) || math.IsNaN(maxX) || math.IsNaN(maxY) {
+		return 0, 0, 0, 0, false
+	}
+	ox = satInt(math.Floor(minX))
+	oy = satInt(math.Floor(minY))
+	x1 := satInt(math.Ceil(maxX))
+	y1 := satInt(math.Ceil(maxY))
 	if ox < 0 {
 		ox = 0
 	}
@@ -278,7 +298,7 @@ func addSpan(row []float64, xa, xb, ox float64, w int, weight float64) {
 	if hi := ox + float64(w); xb > hi {
 		xb = hi
 	}
-	if xb <= xa {
+	if !(xb > xa) { // also false for NaN, which would index with garbage
 		return
 	}
 	first := int(math.Floor(xa - ox))
