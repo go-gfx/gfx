@@ -124,6 +124,66 @@ func TestDashedRefusesWhatIsNotAPattern(t *testing.T) {
 	}
 }
 
+func TestDashBoxClipEdges(t *testing.T) {
+	bx := dashBox{0, 0, 10, 10}
+	for name, c := range map[string][2]point{
+		"touches the right edge": {{10, 5}, {20, 5}},
+		"touches the left edge":  {{-10, 5}, {0, 5}},
+		"lies along the edge":    {{0, 0}, {10, 0}},
+	} {
+		if _, _, ok := bx.clip(c[0], c[1]); !ok {
+			t.Errorf("%s: refused", name)
+		}
+	}
+	for name, c := range map[string][2]point{
+		"horizontal, above":      {{2, -5}, {8, -5}},
+		"horizontal, below":      {{2, 50}, {8, 50}},
+		"off to the left":        {{-20, 5}, {-10, 5}},
+		"vertical, left":         {{-5, 2}, {-5, 8}},
+		"vertical, right":        {{15, 2}, {15, 8}},
+		"diagonal past a corner": {{11, 0}, {20, -9}},
+	} {
+		if _, _, ok := bx.clip(c[0], c[1]); ok {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestDashedRefusesNegativeAndKeepsZeroEntries(t *testing.T) {
+	if dashed(StrokeStyle{Dash: []float64{-1, 3}}) {
+		t.Error("a negative length is a pattern")
+	}
+	if !dashed(StrokeStyle{Dash: []float64{0, 3}}) {
+		t.Error("a zero entry beside a positive one is a pattern")
+	}
+}
+
+// A run that stays on through a corner is one piece, not two.
+func TestDashLineRunContinuesThroughVertex(t *testing.T) {
+	budget := maxDashPieces
+	out := dashLine(polyline{pts: []point{{0, 0}, {5, 0}, {5, 5}}}, []float64{100, 1}, 0, wideBox, &budget)
+	if len(out) != 1 || len(out[0].pts) != 3 {
+		t.Fatalf("got %v", out)
+	}
+}
+
+// Once the budget is spent a stroke stays solid across what is skipped.
+func TestDashLineSolidSurvivesASkippedStretch(t *testing.T) {
+	budget := 4
+	box := dashBox{0, -10, 100, 10}
+	line := polyline{pts: []point{{0, 0}, {50, 0}, {50, 1000}, {60, 1000}, {60, 0}}}
+	out := dashLine(line, []float64{1}, 0, box, &budget)
+	n := 0
+	for _, pl := range out {
+		if len(pl.pts) > 0 && pl.pts[0].x == 60 {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d pieces on the last leg, want one solid piece", n)
+	}
+}
+
 func TestDashBoxClip(t *testing.T) {
 	bx := dashBox{0, 0, 10, 10}
 	if _, _, ok := bx.clip(point{20, 5}, point{30, 5}); ok {
