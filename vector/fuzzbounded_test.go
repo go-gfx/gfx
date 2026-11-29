@@ -1,6 +1,7 @@
 package vector
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 	"testing"
@@ -55,6 +56,18 @@ func FuzzRasterBounded(f *testing.F) {
 	f.Add([]byte{1, 40, 0, 0, 0, 0, 1, 255, 0, 3, 3, 3, 3, 3, 3, 2, 2, 2})
 	f.Add([]byte{255, 255, 255, 255, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 2, 2, 3, 3, 3})
 	f.Fuzz(func(t *testing.T, data []byte) {
+		if v := rasterBoundedViolation(data, func(n int) int { return n }); v != "" {
+			t.Fatal(v)
+		}
+	})
+}
+
+// rasterBoundedViolation draws what data describes and returns the first bound
+// it broke, or "". grant maps the oracle's edge budget to the one the
+// rasteriser is really given: the identity in the fuzz target, a loosening in
+// the self-test that proves the oracle can fail.
+func rasterBoundedViolation(data []byte, grant func(int) int) string {
+	{
 		const W, H = 48, 32
 		r := &fuzzReader{b: data}
 		style := StrokeStyle{
@@ -84,27 +97,52 @@ func FuzzRasterBounded(f *testing.F) {
 		}
 		var rz Rasterizer
 		budget := strokeBound(W, H)
-		rz.SetEdgeBudget(budget)
+		rz.SetEdgeBudget(grant(budget))
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		cov, _, _, w, h, ok := rz.StrokeWith(p, style, W, H)
 		if ok && (len(cov) != w*h || w*h > W*H) {
-			t.Fatalf("stroke grid %dx%d over a %dx%d surface", w, h, W, H)
+			return fmt.Sprintf("stroke grid %dx%d over a %dx%d surface", w, h, W, H)
 		}
 		if n := rz.EdgeCount(); n > budget+maxPieceEdges {
-			t.Fatalf("stroke built %d edges, bound %d", n, budget+maxPieceEdges)
+			return fmt.Sprintf("stroke built %d edges, bound %d", n, budget+maxPieceEdges)
 		}
 		for _, rule := range []FillRule{NonZero, EvenOdd} {
 			cov, _, _, w, h, ok = rz.Fill(p, rule, W, H)
 			if ok && (len(cov) != w*h || w*h > W*H) {
-				t.Fatalf("fill grid %dx%d over a %dx%d surface", w, h, W, H)
+				return fmt.Sprintf("fill grid %dx%d over a %dx%d surface", w, h, W, H)
 			}
 		}
 		runtime.ReadMemStats(&after)
 		if got := after.TotalAlloc - before.TotalAlloc; got > fuzzAllocCeiling {
-			t.Fatalf("allocated %d MB for a %dx%d surface", got>>20, W, H)
+			return fmt.Sprintf("allocated %d MB for a %dx%d surface", got>>20, W, H)
 		}
-	})
+	}
+	return ""
+}
+
+// The oracle can fail: with the edge budget loosened past what the surface
+// grants, a long dashed round-capped line breaks the bound, and the oracle says
+// so. With the budget as granted the same input passes.
+func TestRasterBoundedOracleFailsWithoutBudget(t *testing.T) {
+	// width 8, round caps, dash {1}: many pieces of hundreds of edges each.
+	// Encoded by fuzzReader: float tag 8+ reads int16/16.
+	data := []byte{
+		8, 4, 0, // Width = 1024/16 = 64
+		1, 1, // Cap, Join: index 1
+		8, 0, 160, // MiterLimit 10
+		7,       // DashPhase 0
+		1,       // one dash value
+		8, 0, 1, // dash 1/16
+		0, 7, 7, // MoveTo 0,0
+		1, 8, 0x3E, 0x80, 7, // LineTo (1000, 0)
+	}
+	if v := rasterBoundedViolation(data, func(n int) int { return n }); v != "" {
+		t.Fatalf("budget as granted still violated: %s", v)
+	}
+	if v := rasterBoundedViolation(data, func(int) int { return 1 << 30 }); v == "" {
+		t.Fatal("oracle did not fail with the edge budget disabled")
+	}
 }
 
 // strokeBound is the edge budget the fuzz target grants a stroke on a w x h
