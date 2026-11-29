@@ -168,6 +168,17 @@ const flattenTol = 0.2
 // polygon cannot recurse without bound.
 const flattenMaxDepth = 24
 
+// The depth cap alone still lets one curve with far-off control points become
+// 2^24 vertices (a quarter of a gigabyte), and a path is made of as many
+// curves as its file says. These bound the vertices a curve, and a path, may
+// be flattened into. A curve that runs out of its share is finished with
+// straight chords, coarse but bounded; no ordinary curve comes near either
+// number (a curve a hundred thousand pixels across needs under a thousand).
+const (
+	flattenMaxCurvePoints = 1 << 16
+	flattenMaxPathPoints  = 1 << 20
+)
+
 // point is a flattened vertex in pixel units.
 type point struct{ x, y float64 }
 
@@ -186,6 +197,7 @@ func (p *Path) flatten(tol float64) []subpath {
 	var cur *subpath
 	var cx, cy float64 // current point
 	var sx, sy float64 // current sub-path start
+	pathLeft := flattenMaxPathPoints
 
 	startSub := func(x, y float64) {
 		out = append(out, subpath{pts: []point{{x, y}}})
@@ -208,11 +220,17 @@ func (p *Path) flatten(tol float64) []subpath {
 			cx, cy = s.x, s.y
 		case opQuad:
 			ensure()
-			cur.pts = flattenQuad(cur.pts, cx, cy, s.cx1, s.cy1, s.x, s.y, tol, flattenMaxDepth)
+			budget := min(flattenMaxCurvePoints, pathLeft)
+			was := budget
+			cur.pts = flattenQuad(cur.pts, cx, cy, s.cx1, s.cy1, s.x, s.y, tol, flattenMaxDepth, &budget)
+			pathLeft -= was - budget
 			cx, cy = s.x, s.y
 		case opCubic:
 			ensure()
-			cur.pts = flattenCubic(cur.pts, cx, cy, s.cx1, s.cy1, s.cx2, s.cy2, s.x, s.y, tol, flattenMaxDepth)
+			budget := min(flattenMaxCurvePoints, pathLeft)
+			was := budget
+			cur.pts = flattenCubic(cur.pts, cx, cy, s.cx1, s.cy1, s.cx2, s.cy2, s.x, s.y, tol, flattenMaxDepth, &budget)
+			pathLeft -= was - budget
 			cx, cy = s.x, s.y
 		default: // opClose
 			if cur != nil {
@@ -229,15 +247,16 @@ func (p *Path) flatten(tol float64) []subpath {
 // P0(x0,y0)-control(cx,cy)-P1(x1,y1) to out, EXCLUDING the start point P0 (the
 // caller already holds it). It subdivides at the midpoint until the control lies
 // within tol of the P0->P1 chord, or the depth budget runs out.
-func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int) []point {
-	if depth <= 0 || distToLine(cx, cy, x0, y0, x1, y1) <= tol {
+func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int) []point {
+	if depth <= 0 || *budget <= 1 || distToLine(cx, cy, x0, y0, x1, y1) <= tol {
+		*budget--
 		return append(out, point{x1, y1})
 	}
 	x01, y01 := (x0+cx)/2, (y0+cy)/2
 	x12, y12 := (cx+x1)/2, (cy+y1)/2
 	xm, ym := (x01+x12)/2, (y01+y12)/2
-	out = flattenQuad(out, x0, y0, x01, y01, xm, ym, tol, depth-1)
-	out = flattenQuad(out, xm, ym, x12, y12, x1, y1, tol, depth-1)
+	out = flattenQuad(out, x0, y0, x01, y01, xm, ym, tol, depth-1, budget)
+	out = flattenQuad(out, xm, ym, x12, y12, x1, y1, tol, depth-1, budget)
 	return out
 }
 
@@ -245,8 +264,9 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int) []
 // P0-c1-c2-P1 to out, EXCLUDING the start point P0. It subdivides at the
 // midpoint until both controls lie within tol of the P0->P1 chord, or the depth
 // budget runs out.
-func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int) []point {
-	if depth <= 0 || (distToLine(c1x, c1y, x0, y0, x1, y1) <= tol && distToLine(c2x, c2y, x0, y0, x1, y1) <= tol) {
+func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int) []point {
+	if depth <= 0 || *budget <= 1 || (distToLine(c1x, c1y, x0, y0, x1, y1) <= tol && distToLine(c2x, c2y, x0, y0, x1, y1) <= tol) {
+		*budget--
 		return append(out, point{x1, y1})
 	}
 	x01, y01 := (x0+c1x)/2, (y0+c1y)/2
@@ -255,8 +275,8 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 	x012, y012 := (x01+x12)/2, (y01+y12)/2
 	x123, y123 := (x12+x23)/2, (y12+y23)/2
 	xm, ym := (x012+x123)/2, (y012+y123)/2
-	out = flattenCubic(out, x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1)
-	out = flattenCubic(out, xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1)
+	out = flattenCubic(out, x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1, budget)
+	out = flattenCubic(out, xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1, budget)
 	return out
 }
 
