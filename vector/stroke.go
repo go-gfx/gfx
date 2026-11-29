@@ -79,7 +79,7 @@ func (rz *Rasterizer) StrokeWith(pth *Path, style StrokeStyle, clampW, clampH in
 		return nil, 0, 0, 0, 0, false
 	}
 	out := rz.strokeEdges(pth, style, clampW, clampH)
-	if len(out.edges) == 0 {
+	if rz.sc.stopped || len(out.edges) == 0 {
 		return nil, 0, 0, 0, 0, false
 	}
 	ox, oy, w, h, ok = clampBox(out.minX, out.minY, out.maxX, out.maxY, clampW, clampH)
@@ -105,7 +105,25 @@ type polyline struct {
 type strokeOut struct {
 	edges                  []edge
 	minX, minY, maxX, maxY float64
+	limit                  int  // edges past which no further piece is begun
+	truncated              bool // a piece was refused for want of budget
 }
+
+// DefaultStrokeEdgeBudget is how many edges one stroke may build unless
+// [Rasterizer.SetEdgeBudget] says otherwise: 2^20 edges, 32 MiB. A round cap
+// or join is hundreds of edges and a dashed line is as many pieces as it
+// likes, so the count of pieces alone does not bound the work; this does.
+// Pieces are all-or-nothing, so a stroke can pass it by at most [maxPieceEdges].
+const DefaultStrokeEdgeBudget = 1 << 20
+
+// maxPieceEdges is the most edges one piece (a segment, a join, a cap) adds.
+const maxPieceEdges = 1100
+
+// pollEvery is how many pieces pass between two calls of the stop function.
+const pollEvery = 64
+
+// full reports whether the edge budget is spent.
+func (o *strokeOut) full() bool { return len(o.edges) >= o.limit }
 
 // reset empties the accumulator, keeping whatever room the last stroke needed.
 func (o *strokeOut) reset(edges []edge) {
@@ -158,6 +176,17 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 	hw := style.Width / 2
 	o := &rz.so
 	o.reset(o.edges)
+	rz.sc.stopped = false
+	o.limit = rz.edgeBudget
+	if o.limit <= 0 {
+		o.limit = DefaultStrokeEdgeBudget
+	}
+	o.truncated = false
+	// A width or limit that is not a plain number, or so large that the
+	// arithmetic on it has no meaning, draws nothing.
+	if !(style.Width <= maxCoord) || math.IsNaN(style.MiterLimit) || math.IsInf(style.MiterLimit, 0) {
+		return o
+	}
 	// A stroke can show only on the surface, and a join or cap reaches at most
 	// the miter limit times the half width past its vertex.
 	ml := style.MiterLimit
@@ -166,13 +195,36 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 	}
 	m := math.Min(hw*(math.Max(ml, 1)+1)+1, 1e7)
 	box := dashBox{-m, -m, float64(clampW) + m, float64(clampH) + m}
+	// stopped polls the caller's stop function every pollEvery pieces and
+	// reports whether the stroke is to end here, over budget or abandoned.
+	n := 0
+	stopped := func() bool {
+		if o.full() {
+			o.truncated = true
+			return true
+		}
+		if n++; n%pollEvery == 0 && rz.sc.stop != nil && rz.sc.stop() {
+			rz.sc.stopped = true
+			return true
+		}
+		return false
+	}
 	for _, line := range strokeLines(pth, style, box) {
 		pts := line.pts
 		for i := 0; i+1 < len(pts); i++ {
+			if stopped() {
+				return o
+			}
 			o.segment(pts[i], pts[i+1], hw)
 		}
 		for i := 1; i+1 < len(pts); i++ {
+			if stopped() {
+				return o
+			}
 			o.join(pts[i-1], pts[i], pts[i+1], style, hw)
+		}
+		if stopped() {
+			return o
 		}
 		if line.closed && len(pts) > 2 {
 			// The point where the run meets itself is a corner like any other.
@@ -212,7 +264,11 @@ func (o *strokeOut) wedge(c, p1, p2 point, r float64) {
 	// At least one flat, however slight the turn: a wedge of no width still
 	// has to be a polygon rather than a division by nothing.
 	step := 2 * math.Pi / float64(discSteps(r))
-	n := 1 + int(math.Abs(sweep)/step)
+	nf := math.Abs(sweep) / step
+	if !(nf <= 1024) { // NaN or absurd: a sweep is at most half a turn
+		nf = 1024
+	}
+	n := 1 + int(nf)
 	pts := make([]point, 0, n+2)
 	pts = append(pts, c)
 	for i := 0; i <= n; i++ {
@@ -247,17 +303,17 @@ const discTolerance = 0.01
 // that. A large disc needs more of them; past a point more would say nothing a
 // pixel could show, so there is a ceiling.
 func discSteps(r float64) int {
-	n := 8
+	n := 8.0
 	if c := 1 - discTolerance/r; c > -1 {
-		n = int(math.Ceil(math.Pi / math.Acos(c)))
+		n = math.Ceil(math.Pi / math.Acos(c)) // +Inf when c rounds to 1
 	}
 	switch {
-	case n < 8:
+	case !(n >= 8): // also NaN
 		return 8
 	case n > 512:
 		return 512
 	}
-	return n
+	return int(n)
 }
 
 // strokeLines flattens a path and applies the dash pattern, giving the runs
@@ -286,7 +342,7 @@ func strokeLines(pth *Path, style StrokeStyle, box dashBox) []polyline {
 
 // dashed reports whether a style asks for a broken line at all.
 func dashed(style StrokeStyle) bool {
-	if len(style.Dash) > maxDashPattern {
+	if len(style.Dash) > maxDashPattern || math.IsNaN(style.DashPhase) || math.IsInf(style.DashPhase, 0) {
 		return false
 	}
 	total := 0.0
