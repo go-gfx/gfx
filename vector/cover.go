@@ -97,6 +97,9 @@ type sweep struct {
 	order  []int32   // edges by ascending ymin
 	active []int32   // the ones the scan is inside, in no particular order
 	next   int       // how far into order the scan has reached
+
+	stop    func() bool // polled before each pixel row; true abandons the scan
+	stopped bool        // the last scan was abandoned
 }
 
 // start indexes the edges for a scan that will ask for ascending scanlines.
@@ -178,9 +181,14 @@ func coverInto(cov []float64, edges []edge, rule FillRule, ox, oy, w, h, ss int,
 		sc = &sweep{}
 	}
 	sc.start(edges)
+	sc.stopped = false
 	inv := 1.0 / float64(ss)
 	oxf := float64(ox)
 	for py := 0; py < h; py++ {
+		if sc.stop != nil && sc.stop() {
+			sc.stopped = true
+			return
+		}
 		row := cov[py*w : py*w+w]
 		for s := 0; s < ss; s++ {
 			sy := float64(oy+py) + (float64(s)+0.5)*inv
@@ -200,12 +208,38 @@ func coverInto(cov []float64, edges []edge, rule FillRule, ox, oy, w, h, ss int,
 	}
 }
 
-// sortCrossings orders a scanline's crossings by ascending x with an in-place
-// insertion sort. The list is short (a handful of edges cross any one scanline),
-// so insertion sort beats sort.Slice and — unlike it — allocates nothing (no
-// reflection, no escaping closure). Ties in x bound only a zero-width span, so
-// the sort need not be stable for the coverage to stay byte-identical.
+// insertionSortMax is the longest list sorted by insertion. The list is
+// usually short (a handful of edges cross any one scanline), and there
+// insertion sort beats everything else; past this a file can make it long, and
+// the quadratic cost is the file's to choose.
+const insertionSortMax = 24
+
+// cmpCrossing orders crossings by ascending x.
+func cmpCrossing(a, b crossing) int {
+	switch {
+	case a.x < b.x:
+		return -1
+	case a.x > b.x:
+		return 1
+	}
+	return 0
+}
+
+// sortLong sorts a long crossing list in O(n log n), in place and without
+// allocating (slices.SortFunc is a generic pattern-defeating quicksort: no
+// reflection, no escaping closure).
+func sortLong(xs []crossing, cmp func(a, b crossing) int) {
+	slices.SortFunc(xs, cmp)
+}
+
+// sortCrossings orders a scanline's crossings by ascending x, in place and
+// without allocating. Ties in x bound only a zero-width span, so the sort need
+// not be stable for the coverage to stay byte-identical.
 func sortCrossings(xs []crossing) {
+	if len(xs) > insertionSortMax {
+		sortLong(xs, cmpCrossing)
+		return
+	}
 	for i := 1; i < len(xs); i++ {
 		c := xs[i]
 		j := i - 1

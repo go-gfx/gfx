@@ -21,6 +21,18 @@ type Rasterizer struct {
 	sc  sweep     // the working set of one coverage scan
 }
 
+// SetStop installs a function polled once before every pixel row of a Fill or
+// Stroke; when it returns true the scan stops there, the rows not yet reached
+// stay zero, and [Rasterizer.Stopped] reports true. It lets a caller with a
+// time budget end one very large fill mid-way instead of after it. A nil
+// function removes the check. The function runs on the caller's goroutine and
+// should be cheap.
+func (rz *Rasterizer) SetStop(fn func() bool) { rz.sc.stop = fn }
+
+// Stopped reports whether the last Fill or Stroke was cut short by the
+// function given to [Rasterizer.SetStop], so its grid is incomplete.
+func (rz *Rasterizer) Stopped() bool { return rz.sc.stopped }
+
 // covScratch returns cov resized to n float64s and zeroed, growing the backing
 // array only when the current one is too small.
 func (rz *Rasterizer) covScratch(n int) []float64 {
