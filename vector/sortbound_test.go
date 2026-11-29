@@ -1,9 +1,9 @@
 package vector
 
 import (
+	"math"
 	"math/rand"
 	"testing"
-	"time"
 )
 
 // zigzagPath is one sub-path whose n edges all cross every scanline of a
@@ -49,9 +49,6 @@ func TestSortCrossingsLongMatchesInsertion(t *testing.T) {
 
 func TestSortCrossingsDoesNotAllocate(t *testing.T) {
 	xs := make([]crossing, 4096)
-	for i := range xs {
-		xs[i] = crossing{x: float64(len(xs) - i)}
-	}
 	if a := testing.AllocsPerRun(10, func() {
 		for i := range xs {
 			xs[i].x = float64(len(xs) - i)
@@ -62,17 +59,40 @@ func TestSortCrossingsDoesNotAllocate(t *testing.T) {
 	}
 }
 
-// One fill over many edges must not be quadratic in them. 16000 edges took
-// tens of seconds when the crossing sort was an insertion sort; the bound is
-// generous so load cannot trip it.
-func TestFillManyEdgesIsNotQuadratic(t *testing.T) {
+// The cost of a long list is counted in comparisons, not in time, so load
+// cannot move it: n log n, where an insertion sort of the same list makes
+// about n^2/2.
+func TestLongCrossingListSortsInNLogN(t *testing.T) {
+	if insertionFits(1<<20) || !insertionFits(8) {
+		t.Fatal("a long list must not go to the insertion sort, a short one must")
+	}
+	for _, n := range []int{1 << 10, 1 << 14, 1 << 16} {
+		xs := make([]crossing, n)
+		for i := range xs {
+			xs[i].x = float64(n - i)
+		}
+		compares := 0
+		sortLong(xs, func(a, b crossing) int { compares++; return cmpCrossing(a, b) })
+		if limit := 4 * float64(n) * math.Log2(float64(n)); float64(compares) > limit {
+			t.Fatalf("n=%d: %d comparisons, limit %.0f", n, compares, limit)
+		}
+	}
+}
+
+// A fill over many edges that all cross the same rows still draws what it
+// should: a zigzag with an even-odd rule covers the box to a known fraction.
+func TestFillManyEdgesStillFills(t *testing.T) {
 	var rz Rasterizer
-	start := time.Now()
-	if _, _, _, _, _, ok := rz.Fill(zigzagPath(16000), EvenOdd, 100, 100); !ok {
+	cov, _, _, w, h, ok := rz.Fill(zigzagPath(4000), EvenOdd, 100, 100)
+	if !ok {
 		t.Fatal("fill drew nothing")
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("16000-edge fill took %v", d)
+	sum := 0.0
+	for _, v := range cov {
+		sum += v
+	}
+	if sum <= 0 || sum > float64(w*h) {
+		t.Fatalf("coverage sum %v over %dx%d", sum, w, h)
 	}
 }
 

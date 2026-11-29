@@ -214,6 +214,10 @@ func coverInto(cov []float64, edges []edge, rule FillRule, ox, oy, w, h, ss int,
 // the quadratic cost is the file's to choose.
 const insertionSortMax = 24
 
+// insertionFits reports whether a list of n crossings is short enough to sort
+// by insertion.
+func insertionFits(n int) bool { return n <= insertionSortMax }
+
 // cmpCrossing orders crossings by ascending x.
 func cmpCrossing(a, b crossing) int {
 	switch {
@@ -236,7 +240,7 @@ func sortLong(xs []crossing, cmp func(a, b crossing) int) {
 // without allocating. Ties in x bound only a zero-width span, so the sort need
 // not be stable for the coverage to stay byte-identical.
 func sortCrossings(xs []crossing) {
-	if len(xs) > insertionSortMax {
+	if !insertionFits(len(xs)) {
 		sortLong(xs, cmpCrossing)
 		return
 	}
