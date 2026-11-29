@@ -205,6 +205,19 @@ func TestSatInt(t *testing.T) {
 	}
 }
 
+func TestQuarterTurns(t *testing.T) {
+	for _, c := range []struct {
+		in   float64
+		want int
+	}{
+		{math.NaN(), 0}, {math.Inf(1), 0}, {0, 0}, {0.1, 1}, {math.Pi / 2, 1}, {math.Pi, 2}, {-2 * math.Pi, 4}, {1e300, 0},
+	} {
+		if got := quarterTurns(c.in); got != c.want {
+			t.Errorf("quarterTurns(%v) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
 func TestArcNonFiniteGivesNothing(t *testing.T) {
 	nan := math.NaN()
 	for _, segs := range [][][6]float64{

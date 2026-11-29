@@ -125,6 +125,18 @@ func (p *pathScanner) flag() float64 {
 // most a quarter turn — the standard approximation. Coordinates are in user
 // space; the caller applies its transform. A degenerate arc (zero radius or
 // coincident endpoints) yields no segments, so the subpath just skips it.
+// quarterTurns is the number of quarter-turn Bézier segments a sweep needs: 1
+// to 4 for a finite one, 0 for a NaN. A NaN converts to a different integer on
+// each architecture (the largest one on riscv64), so it is refused before the
+// conversion, never after.
+func quarterTurns(sweep float64) int {
+	t := math.Ceil(math.Abs(sweep) / (math.Pi / 2))
+	if !(t >= 1 && t <= 4) {
+		return 0
+	}
+	return int(t)
+}
+
 func arcToCubics(x1, y1, rx, ry, phiDeg float64, largeArc, sweep bool, x2, y2 float64) [][6]float64 {
 	if rx == 0 || ry == 0 || (x1 == x2 && y1 == y2) {
 		return nil
@@ -187,7 +199,7 @@ func arcToCubics(x1, y1, rx, ry, phiDeg float64, largeArc, sweep bool, x2, y2 fl
 	// quarter-turn ceiling is at least 1.
 	// (dtheta is the arccosine of a clamped value, so it is at most a full turn
 	// and n at most four; a NaN gives no segment at all.)
-	n := int(math.Ceil(math.Abs(dtheta) / (math.Pi / 2)))
+	n := quarterTurns(dtheta) // 0 for a NaN: no segment at all
 	delta := dtheta / float64(n)
 	tan := 4.0 / 3.0 * math.Tan(delta/4)
 
