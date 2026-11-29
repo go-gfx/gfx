@@ -75,6 +75,7 @@ func (rz *Rasterizer) Stroke(pth *Path, width float64, clampW, clampH int) (cov 
 // one — is nothing but such seams, and would come out at half its colour,
 // combed through with lighter notches at every vertex.
 func (rz *Rasterizer) StrokeWith(pth *Path, style StrokeStyle, clampW, clampH int) (cov []float64, ox, oy, w, h int, ok bool) {
+	rz.filled = false
 	if pth == nil || style.Width <= 0 {
 		return nil, 0, 0, 0, 0, false
 	}
