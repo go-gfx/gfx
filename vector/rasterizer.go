@@ -21,6 +21,9 @@ type Rasterizer struct {
 	sc  sweep     // the working set of one coverage scan
 
 	edgeBudget int // stroke edge ceiling; zero means DefaultStrokeEdgeBudget
+
+	filled    bool // the last call was a Fill, and EdgeCount reads fillEdgeN
+	fillEdgeN int  // the edges the last Fill built
 }
 
 // SetEdgeBudget sets how many edges one Stroke may build before it stops
@@ -30,9 +33,15 @@ type Rasterizer struct {
 // surface, never by the values in the path or the dash pattern.
 func (rz *Rasterizer) SetEdgeBudget(n int) { rz.edgeBudget = n }
 
-// EdgeCount is how many edges the last Stroke built: the cost a caller with a
-// work budget charges for it.
-func (rz *Rasterizer) EdgeCount() int { return len(rz.so.edges) }
+// EdgeCount is how many edges the last Fill or Stroke built: the cost a caller
+// with a work budget charges for it. A Fill counts the edges of the flattened
+// path, which a path of many curves or subpaths makes as many as it likes.
+func (rz *Rasterizer) EdgeCount() int {
+	if rz.filled {
+		return rz.fillEdgeN
+	}
+	return len(rz.so.edges)
+}
 
 // Truncated reports whether the last Stroke ran out of its edge budget and so
 // omits some of its pieces.
@@ -71,10 +80,12 @@ func (rz *Rasterizer) covScratch(n int) []float64 {
 // fractional coverage (anti-aliased). The returned grid aliases the Rasterizer's
 // scratch and is valid only until the next Fill / Stroke.
 func (rz *Rasterizer) Fill(pth *Path, rule FillRule, clampW, clampH int) (cov []float64, ox, oy, w, h int, ok bool) {
+	rz.filled, rz.fillEdgeN = true, 0
 	if pth == nil {
 		return nil, 0, 0, 0, 0, false
 	}
 	edges := fillEdges(pth.flatten(flattenTol))
+	rz.fillEdgeN = len(edges)
 	if len(edges) == 0 {
 		return nil, 0, 0, 0, 0, false
 	}
