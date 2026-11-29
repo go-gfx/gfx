@@ -126,3 +126,79 @@ func TestClampBoxNonFinite(t *testing.T) {
 		t.Error("infinite span should clamp to the surface")
 	}
 }
+
+func TestAddSpanNonFiniteLeavesRowAlone(t *testing.T) {
+	nan, inf := math.NaN(), math.Inf(1)
+	for _, c := range [][2]float64{{nan, 5}, {1, nan}, {nan, nan}, {inf, -inf}, {5, 1}} {
+		row := make([]float64, 10)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("addSpan(%v, %v) panicked: %v", c[0], c[1], r)
+				}
+			}()
+			addSpan(row, c[0], c[1], 0, 10, 1)
+		}()
+		for i, v := range row {
+			if v != 0 {
+				t.Errorf("addSpan(%v, %v) wrote row[%d]=%v", c[0], c[1], i, v)
+			}
+		}
+	}
+}
+
+func TestRectWholeNonFinite(t *testing.T) {
+	nan := math.NaN()
+	for _, r := range []Rect{{nan, 0, 10, 10}, {0, nan, 10, 10}, {0, 0, nan, 10}, {0, 0, 10, nan}} {
+		if _, _, _, _, ok := r.Whole(20, 20); ok {
+			t.Errorf("%+v: a NaN rectangle has whole pixels", r)
+		}
+	}
+	if ox, oy, w, h, ok := (Rect{math.Inf(-1), math.Inf(-1), math.Inf(1), math.Inf(1)}).Whole(20, 20); !ok || ox != 0 || oy != 0 || w != 20 || h != 20 {
+		t.Errorf("infinite rect: %d %d %d %d %v", ox, oy, w, h, ok)
+	}
+}
+
+func TestStrokeStyleNotANumberDrawsNothing(t *testing.T) {
+	line := (&Path{}).MoveTo(10, 10).LineTo(60, 60).LineTo(10, 90)
+	for _, st := range []StrokeStyle{
+		{Width: math.Inf(1)}, {Width: 1e19}, {Width: 4, MiterLimit: math.NaN()},
+		{Width: 4, MiterLimit: math.Inf(1)}, {Width: 4, MiterLimit: math.Inf(-1)},
+	} {
+		var rz Rasterizer
+		if _, _, _, _, _, ok := rz.StrokeWith(line, st, 100, 100); ok {
+			t.Errorf("style %+v drew", st)
+		}
+	}
+	var rz Rasterizer
+	if _, _, _, _, _, ok := rz.StrokeWith(line, StrokeStyle{Width: 4, MiterLimit: 4}, 100, 100); !ok {
+		t.Error("an ordinary style drew nothing")
+	}
+}
+
+// The budget is also checked before the caps, so a stroke already at its
+// ceiling adds none.
+func TestStrokeBudgetSpentSkipsCaps(t *testing.T) {
+	var rz Rasterizer
+	rz.SetEdgeBudget(1)
+	rz.StrokeWith((&Path{}).MoveTo(10, 10).LineTo(60, 10), StrokeStyle{Width: 8, Cap: RoundCap}, 100, 100)
+	if n := rz.EdgeCount(); n != 4 {
+		t.Errorf("edges = %d, want the segment's 4 and no cap", n)
+	}
+}
+
+func TestArcNonFiniteGivesNothing(t *testing.T) {
+	nan := math.NaN()
+	for _, segs := range [][][6]float64{
+		arcToCubics(0, 0, 10, 10, 0, false, true, nan, 5),
+		arcToCubics(0, 0, math.Inf(1), 10, 0, false, true, 5, 5),
+	} {
+		for _, s := range segs {
+			for _, v := range s {
+				if math.IsNaN(v) {
+					t.Errorf("arc produced NaN: %v", s)
+				}
+			}
+		}
+	}
+}

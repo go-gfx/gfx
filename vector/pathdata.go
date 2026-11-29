@@ -185,11 +185,9 @@ func arcToCubics(x1, y1, rx, ry, phiDeg float64, largeArc, sweep bool, x2, y2 fl
 	// At least one Bézier segment: the endpoints differ and the radii are
 	// non-zero (both guarded above), so the swept angle is non-zero and the
 	// quarter-turn ceiling is at least 1.
-	nf := math.Ceil(math.Abs(dtheta) / (math.Pi / 2))
-	if !(nf >= 1 && nf <= 4) { // NaN, or an angle past a full turn: no arc
-		return nil
-	}
-	n := int(nf)
+	// (dtheta is the arccosine of a clamped value, so it is at most a full turn
+	// and n at most four; a NaN gives no segment at all.)
+	n := int(math.Ceil(math.Abs(dtheta) / (math.Pi / 2)))
 	delta := dtheta / float64(n)
 	tan := 4.0 / 3.0 * math.Tan(delta/4)
 
