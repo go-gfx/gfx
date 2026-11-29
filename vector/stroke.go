@@ -330,20 +330,14 @@ func (bx dashBox) clip(a, b point) (t0, t1 float64, ok bool) {
 			continue
 		}
 		r := q / p
+		// An entry past an exit, or an exit before an entry, leaves t0 > t1,
+		// which the last line refuses.
 		if p < 0 {
-			if r > t1 {
-				return 0, 0, false
-			}
 			if r > t0 {
 				t0 = r
 			}
-		} else {
-			if r < t0 {
-				return 0, 0, false
-			}
-			if r < t1 {
-				t1 = r
-			}
+		} else if r < t1 {
+			t1 = r
 		}
 	}
 	return t0, t1, t0 <= t1
@@ -394,9 +388,7 @@ func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget 
 			return // nothing crossed: the run in progress goes on
 		}
 		flush()
-		if solid {
-			return
-		}
+		// (once solid the pattern state is no longer read, so moving it is harmless)
 		pos := pattern[index] - left
 		for i := 0; i < index; i++ {
 			pos += pattern[i]
