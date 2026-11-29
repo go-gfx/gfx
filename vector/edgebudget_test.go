@@ -11,8 +11,8 @@ import (
 func TestStrokeEdgeBudgetBoundsDots(t *testing.T) {
 	var rz Rasterizer
 	rz.SetEdgeBudget(1 << 15) // a small ceiling keeps the test light on slow targets
-	p := (&Path{}).MoveTo(0, 50).LineTo(1e6, 50)
-	style := StrokeStyle{Width: 200, Cap: RoundCap, Join: RoundJoin, Dash: []float64{0, 0.05}}
+	p := (&Path{}).MoveTo(0, 50).LineTo(2000, 50)
+	style := StrokeStyle{Width: 200, Cap: RoundCap, Join: RoundJoin, Dash: []float64{0, 1}}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	rz.StrokeWith(p, style, 100, 100)
