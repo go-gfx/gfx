@@ -70,7 +70,8 @@ func TestFlattenCloseBeforeAnyPointIsNoOp(t *testing.T) {
 func TestFlattenBezierSegmentCountMonotonic(t *testing.T) {
 	counts := make([]int, 0, 4)
 	for _, bow := range []float64{0.1, 2, 8, 30} {
-		pts := flattenQuad(nil, 0, 0, 10, bow, 20, 0, flattenTol, flattenMaxDepth)
+		budget := 1 << 30
+		pts := flattenQuad(nil, 0, 0, 10, bow, 20, 0, flattenTol, flattenMaxDepth, &budget)
 		counts = append(counts, len(pts))
 	}
 	for i := 1; i < len(counts); i++ {
@@ -84,19 +85,21 @@ func TestFlattenBezierSegmentCountMonotonic(t *testing.T) {
 	if counts[len(counts)-1] <= counts[0] {
 		t.Errorf("high-curvature quad (%d) did not exceed low-curvature (%d)", counts[len(counts)-1], counts[0])
 	}
-	lo := flattenCubic(nil, 0, 0, 4, 0.2, 16, 0.2, 20, 0, flattenTol, flattenMaxDepth)
-	hi := flattenCubic(nil, 0, 0, 4, 20, 16, -20, 20, 0, flattenTol, flattenMaxDepth)
+	budget := 1 << 30
+	lo := flattenCubic(nil, 0, 0, 4, 0.2, 16, 0.2, 20, 0, flattenTol, flattenMaxDepth, &budget)
+	hi := flattenCubic(nil, 0, 0, 4, 20, 16, -20, 20, 0, flattenTol, flattenMaxDepth, &budget)
 	if len(hi) <= len(lo) {
 		t.Errorf("cubic: high-curvature %d not > low-curvature %d", len(hi), len(lo))
 	}
 }
 
 func TestFlattenDepthGuard(t *testing.T) {
-	q := flattenQuad(nil, 0, 0, 10, 10, 20, 0, -1, 3)
+	budget := 1 << 30
+	q := flattenQuad(nil, 0, 0, 10, 10, 20, 0, -1, 3, &budget)
 	if len(q) != 1<<3 {
 		t.Errorf("quad depth-3 produced %d segments, want %d", len(q), 1<<3)
 	}
-	c := flattenCubic(nil, 0, 0, 4, 8, 16, 8, 20, 0, -1, 3)
+	c := flattenCubic(nil, 0, 0, 4, 8, 16, 8, 20, 0, -1, 3, &budget)
 	if len(c) != 1<<3 {
 		t.Errorf("cubic depth-3 produced %d segments, want %d", len(c), 1<<3)
 	}
