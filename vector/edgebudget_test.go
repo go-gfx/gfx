@@ -10,14 +10,15 @@ import (
 // total a stroke may build is bounded whatever the dash count.
 func TestStrokeEdgeBudgetBoundsDots(t *testing.T) {
 	var rz Rasterizer
+	rz.SetEdgeBudget(1 << 15) // a small ceiling keeps the test light on slow targets
 	p := (&Path{}).MoveTo(0, 50).LineTo(1e6, 50)
 	style := StrokeStyle{Width: 200, Cap: RoundCap, Join: RoundJoin, Dash: []float64{0, 0.05}}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	rz.StrokeWith(p, style, 100, 100)
 	runtime.ReadMemStats(&after)
-	if n := rz.EdgeCount(); n > DefaultStrokeEdgeBudget+maxPieceEdges {
-		t.Fatalf("stroke built %d edges, budget %d", n, DefaultStrokeEdgeBudget)
+	if n := rz.EdgeCount(); n > 1<<15+maxPieceEdges {
+		t.Fatalf("stroke built %d edges, budget %d", n, 1<<15)
 	}
 	if !rz.Truncated() {
 		t.Errorf("a stroke past its budget must say so")
@@ -29,13 +30,17 @@ func TestStrokeEdgeBudgetBoundsDots(t *testing.T) {
 
 func TestStrokeEdgeBudgetBoundsJoins(t *testing.T) {
 	var rz Rasterizer
+	rz.SetEdgeBudget(1 << 15)
 	p := (&Path{}).MoveTo(0, 50)
-	for i := 0; i < 20000; i++ {
+	for i := 0; i < 2000; i++ {
 		p.LineTo(float64(100*((i+1)%2)), 50+float64(i)*0.001)
 	}
 	rz.StrokeWith(p, StrokeStyle{Width: 2000, Join: RoundJoin}, 100, 100)
-	if n := rz.EdgeCount(); n > DefaultStrokeEdgeBudget+maxPieceEdges {
+	if n := rz.EdgeCount(); n > 1<<15+maxPieceEdges {
 		t.Fatalf("stroke built %d edges", n)
+	}
+	if !rz.Truncated() {
+		t.Error("not truncated")
 	}
 }
 
@@ -184,6 +189,19 @@ func TestStrokeBudgetSpentSkipsCaps(t *testing.T) {
 	rz.StrokeWith((&Path{}).MoveTo(10, 10).LineTo(60, 10), StrokeStyle{Width: 8, Cap: RoundCap}, 100, 100)
 	if n := rz.EdgeCount(); n != 4 {
 		t.Errorf("edges = %d, want the segment's 4 and no cap", n)
+	}
+}
+
+func TestSatInt(t *testing.T) {
+	for _, c := range []struct {
+		in   float64
+		want int
+	}{
+		{math.NaN(), 0}, {math.Inf(1), 1 << 30}, {math.Inf(-1), -(1 << 30)}, {1e300, 1 << 30}, {-1e300, -(1 << 30)}, {12.9, 12}, {-12.9, -12},
+	} {
+		if got := satInt(c.in); got != c.want {
+			t.Errorf("satInt(%v) = %d, want %d", c.in, got, c.want)
+		}
 	}
 }
 

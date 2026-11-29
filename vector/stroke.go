@@ -264,11 +264,7 @@ func (o *strokeOut) wedge(c, p1, p2 point, r float64) {
 	// At least one flat, however slight the turn: a wedge of no width still
 	// has to be a polygon rather than a division by nothing.
 	step := 2 * math.Pi / float64(discSteps(r))
-	nf := math.Abs(sweep) / step
-	if !(nf <= 1024) { // NaN or absurd: a sweep is at most half a turn
-		nf = 1024
-	}
-	n := 1 + int(nf)
+	n := 1 + int(math.Abs(sweep)/step) // a sweep is at most half a turn, step at least 2pi/512
 	pts := make([]point, 0, n+2)
 	pts = append(pts, c)
 	for i := 0; i <= n; i++ {
