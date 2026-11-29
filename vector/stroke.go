@@ -226,7 +226,25 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 		}
 		return false
 	}
-	for _, line := range strokeLines(pth, style, box) {
+	// A dash piece is at least one four-edge segment, so a run of pieces as long
+	// as the budget is already past it; and the stop function is asked every
+	// pollEvery pieces, so neither waits for the whole line to be cut.
+	gate := func(made int) bool {
+		if made >= o.limit {
+			o.truncated = true
+			return true
+		}
+		if made%pollEvery == 0 && rz.sc.stop != nil && rz.sc.stop() {
+			rz.sc.stopped = true
+			return true
+		}
+		return false
+	}
+	lines, _ := strokeLines(pth, style, box, gate)
+	if rz.sc.stopped {
+		return o // abandoned: nothing of it is wanted
+	}
+	for _, line := range lines {
 		pts := line.pts
 		for i := 0; i+1 < len(pts); i++ {
 			if stopped() {
@@ -332,9 +350,13 @@ func discSteps(r float64) int {
 // strokeLines flattens a path and applies the dash pattern, giving the runs
 // that actually get drawn. A sub-path with no segment in it is not strokeable
 // and contributes nothing.
-func strokeLines(pth *Path, style StrokeStyle, box dashBox) []polyline {
-	var out []polyline
+//
+// gate is called with the count of pieces cut so far, each time one more is, and
+// ends the cutting when it says so: strokeLines then returns what it has and
+// aborted. A nil gate never ends it.
+func strokeLines(pth *Path, style StrokeStyle, box dashBox, gate func(made int) bool) (out []polyline, aborted bool) {
 	budget := maxDashPieces
+	made := 0
 	for _, s := range pth.flatten(flattenTol) {
 		if len(s.pts) < 2 {
 			continue
@@ -348,9 +370,13 @@ func strokeLines(pth *Path, style StrokeStyle, box dashBox) []polyline {
 			out = append(out, line)
 			continue
 		}
-		out = append(out, dashLine(line, style.Dash, style.DashPhase, box, &budget)...)
+		pieces, ab := dashLineGated(line, style.Dash, style.DashPhase, box, &budget, &made, gate)
+		out = append(out, pieces...)
+		if ab {
+			return out, true
+		}
 	}
-	return out
+	return out, false
 }
 
 // dashed reports whether a style asks for a broken line at all.
@@ -416,6 +442,13 @@ func (bx dashBox) clip(a, b point) (t0, t1 float64, ok bool) {
 // only. budget is how many more pieces the stroke may cut, shared by all its
 // runs; once it is spent the visible rest of each run is drawn solid.
 func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget *int) []polyline {
+	out, _ := dashLineGated(line, dash, phase, box, budget, new(int), nil)
+	return out
+}
+
+// dashLineGated is dashLine that also counts the pieces it cuts in *made and
+// asks gate after each; when gate says stop it returns at once with aborted.
+func dashLineGated(line polyline, dash []float64, phase float64, box dashBox, budget, made *int, gate func(int) bool) (out []polyline, aborted bool) {
 	pattern := dash
 	if len(pattern)%2 == 1 {
 		// An odd pattern repeats to become even, so a single length means
@@ -424,7 +457,6 @@ func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget 
 	}
 	index, on, left := dashStart(pattern, phase)
 
-	var out []polyline
 	var cur []point
 	solid := false
 	if on {
@@ -449,6 +481,10 @@ func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget 
 		}
 		on = !on
 		*budget--
+		*made++
+		if gate != nil && gate(*made) {
+			aborted = true
+		}
 	}
 	// skip carries the pattern over a stretch of d that is not cut, which the
 	// pattern being cyclic (ISO 32000-1 8.4.3.6) makes a modulo.
@@ -486,7 +522,7 @@ func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget 
 		if (on || solid) && cur == nil {
 			cur = []point{pointAt(at)}
 		}
-		for !solid && end-at > left {
+		for !solid && !aborted && end-at > left {
 			if *budget <= 0 {
 				solid = true
 				if cur == nil {
@@ -497,6 +533,9 @@ func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget 
 			at += left
 			toggle(pointAt(at))
 			index, left = nextDash(pattern, index)
+		}
+		if aborted {
+			return out, true
 		}
 		if !solid {
 			left -= end - at
@@ -513,7 +552,7 @@ func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget 
 		}
 	}
 	flush()
-	return out
+	return out, false
 }
 
 // nextDash steps to the following length in the pattern.
