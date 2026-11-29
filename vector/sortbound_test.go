@@ -79,6 +79,24 @@ func TestLongCrossingListSortsInNLogN(t *testing.T) {
 	}
 }
 
+// A fill whose scanlines are crossed by many edges reaches the long sort, and
+// one whose scanlines are crossed by few does not.
+func TestFillTakesTheLongSortOnlyWhenNeeded(t *testing.T) {
+	calls := 0
+	old := sortLongFn
+	sortLongFn = func(xs []crossing, cmp func(a, b crossing) int) { calls++; old(xs, cmp) }
+	defer func() { sortLongFn = old }()
+	var rz Rasterizer
+	rz.Fill(sq(), NonZero, 50, 50)
+	if calls != 0 {
+		t.Fatalf("a square took the long sort %d times", calls)
+	}
+	rz.Fill(zigzagPath(200), EvenOdd, 100, 100)
+	if calls == 0 {
+		t.Fatal("200 edges across every row never reached the long sort")
+	}
+}
+
 // A fill over many edges that all cross the same rows still draws what it
 // should: a zigzag with an even-odd rule covers the box to a known fraction.
 func TestFillManyEdgesStillFills(t *testing.T) {

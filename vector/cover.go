@@ -236,12 +236,17 @@ func sortLong(xs []crossing, cmp func(a, b crossing) int) {
 	slices.SortFunc(xs, cmp)
 }
 
+// sortLongFn is sortLong behind a name a test can wrap, to see that a fill
+// reaches it: the two sorts give the same answer, so only a count of calls can
+// tell that a long list took the fast one.
+var sortLongFn = sortLong
+
 // sortCrossings orders a scanline's crossings by ascending x, in place and
 // without allocating. Ties in x bound only a zero-width span, so the sort need
 // not be stable for the coverage to stay byte-identical.
 func sortCrossings(xs []crossing) {
 	if !insertionFits(len(xs)) {
-		sortLong(xs, cmpCrossing)
+		sortLongFn(xs, cmpCrossing)
 		return
 	}
 	for i := 1; i < len(xs); i++ {
