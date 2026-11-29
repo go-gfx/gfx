@@ -410,10 +410,9 @@ func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget 
 		at, end := t0*segLen, t1*segLen
 		skip(at)
 		pointAt := func(at float64) point {
-			if t := at / segLen; segLen > 0 {
-				return point{a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t}
-			}
-			return a
+			// (a zero-length segment has at == 0, so t is 0 and the point is a)
+			t := at / math.Max(segLen, math.SmallestNonzeroFloat64)
+			return point{a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t}
 		}
 		if (on || solid) && cur == nil {
 			cur = []point{pointAt(at)}
