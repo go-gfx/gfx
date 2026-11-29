@@ -78,7 +78,7 @@ func (rz *Rasterizer) StrokeWith(pth *Path, style StrokeStyle, clampW, clampH in
 	if pth == nil || style.Width <= 0 {
 		return nil, 0, 0, 0, 0, false
 	}
-	out := rz.strokeEdges(pth, style)
+	out := rz.strokeEdges(pth, style, clampW, clampH)
 	if len(out.edges) == 0 {
 		return nil, 0, 0, 0, 0, false
 	}
@@ -154,11 +154,19 @@ func (o *strokeOut) segment(a, b point, hw float64) {
 
 // strokeEdges works out every piece a stroke is made of, over the rasteriser's
 // own scratch so a stream of strokes allocates nothing.
-func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle) *strokeOut {
+func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH int) *strokeOut {
 	hw := style.Width / 2
 	o := &rz.so
 	o.reset(o.edges)
-	for _, line := range strokeLines(pth, style) {
+	// A stroke can show only on the surface, and a join or cap reaches at most
+	// the miter limit times the half width past its vertex.
+	ml := style.MiterLimit
+	if ml <= 0 {
+		ml = defaultMiterLimit
+	}
+	m := math.Min(hw*(math.Max(ml, 1)+1)+1, 1e7)
+	box := dashBox{-m, -m, float64(clampW) + m, float64(clampH) + m}
+	for _, line := range strokeLines(pth, style, box) {
 		pts := line.pts
 		for i := 0; i+1 < len(pts); i++ {
 			o.segment(pts[i], pts[i+1], hw)
@@ -255,8 +263,9 @@ func discSteps(r float64) int {
 // strokeLines flattens a path and applies the dash pattern, giving the runs
 // that actually get drawn. A sub-path with no segment in it is not strokeable
 // and contributes nothing.
-func strokeLines(pth *Path, style StrokeStyle) []polyline {
+func strokeLines(pth *Path, style StrokeStyle, box dashBox) []polyline {
 	var out []polyline
+	budget := maxDashPieces
 	for _, s := range pth.flatten(flattenTol) {
 		if len(s.pts) < 2 {
 			continue
@@ -270,25 +279,80 @@ func strokeLines(pth *Path, style StrokeStyle) []polyline {
 			out = append(out, line)
 			continue
 		}
-		out = append(out, dashLine(line, style.Dash, style.DashPhase)...)
+		out = append(out, dashLine(line, style.Dash, style.DashPhase, box, &budget)...)
 	}
 	return out
 }
 
 // dashed reports whether a style asks for a broken line at all.
 func dashed(style StrokeStyle) bool {
+	if len(style.Dash) > maxDashPattern {
+		return false
+	}
 	total := 0.0
 	for _, d := range style.Dash {
-		if d < 0 {
-			return false // a negative length is not a pattern
+		if d < 0 || math.IsNaN(d) || math.IsInf(d, 0) {
+			return false // not a length, so not a pattern
 		}
 		total += d
 	}
-	return len(style.Dash) > 0 && total > 0
+	return len(style.Dash) > 0 && total > 0 && !math.IsInf(total, 0)
 }
 
-// dashLine cuts a run into the pieces a dash pattern leaves behind.
-func dashLine(line polyline, dash []float64, phase float64) []polyline {
+// The ceilings a dash pattern is held to. A pattern is read from a file, and
+// so is the line it is cut into: without them one stroke can ask for as many
+// pieces as the line is long over the shortest dash.
+const (
+	// maxDashPieces is how many dashes and gaps one stroke may cut. Past it
+	// the rest of the visible line is drawn solid, which is what a pattern too
+	// fine to tell apart looks like anyway.
+	maxDashPieces = 1 << 18
+	// maxDashPattern is the longest dash array honoured; a longer one draws
+	// solid. Real patterns are a handful of numbers.
+	maxDashPattern = 64
+)
+
+// A dashBox is the part of the plane a stroke can show in. Dashing is done
+// only inside it: the pattern is carried across the rest without cutting it.
+type dashBox struct{ x0, y0, x1, y1 float64 }
+
+// clip returns the parameters [t0, t1] of the part of the segment a-b inside
+// the box (Liang-Barsky), or ok=false when none of it is.
+func (bx dashBox) clip(a, b point) (t0, t1 float64, ok bool) {
+	t0, t1 = 0, 1
+	dx, dy := b.x-a.x, b.y-a.y
+	for _, e := range [4][2]float64{{-dx, a.x - bx.x0}, {dx, bx.x1 - a.x}, {-dy, a.y - bx.y0}, {dy, bx.y1 - a.y}} {
+		p, q := e[0], e[1]
+		if p == 0 {
+			if !(q >= 0) {
+				return 0, 0, false
+			}
+			continue
+		}
+		r := q / p
+		if p < 0 {
+			if r > t1 {
+				return 0, 0, false
+			}
+			if r > t0 {
+				t0 = r
+			}
+		} else {
+			if r < t0 {
+				return 0, 0, false
+			}
+			if r < t1 {
+				t1 = r
+			}
+		}
+	}
+	return t0, t1, t0 <= t1
+}
+
+// dashLine cuts a run into the pieces a dash pattern leaves behind, inside box
+// only. budget is how many more pieces the stroke may cut, shared by all its
+// runs; once it is spent the visible rest of each run is drawn solid.
+func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget *int) []polyline {
 	pattern := dash
 	if len(pattern)%2 == 1 {
 		// An odd pattern repeats to become even, so a single length means
@@ -299,8 +363,16 @@ func dashLine(line polyline, dash []float64, phase float64) []polyline {
 
 	var out []polyline
 	var cur []point
+	solid := false
 	if on {
 		cur = []point{line.pts[0]}
+	}
+	// flush ends the run in progress.
+	flush := func() {
+		if len(cur) > 1 {
+			out = append(out, polyline{pts: cur})
+		}
+		cur = nil
 	}
 	// toggle ends the run in progress or begins one, at a point the
 	// pattern has just reached. A length of zero simply toggles twice in
@@ -308,33 +380,79 @@ func dashLine(line polyline, dash []float64, phase float64) []polyline {
 	toggle := func(p point) {
 		if on {
 			cur = append(cur, p)
-			if len(cur) > 1 {
-				out = append(out, polyline{pts: cur})
-			}
-			cur = nil
+			flush()
 		} else {
 			cur = []point{p}
 		}
 		on = !on
+		*budget--
+	}
+	// skip carries the pattern over a stretch of d that is not cut, which the
+	// pattern being cyclic (ISO 32000-1 8.4.3.6) makes a modulo.
+	skip := func(d float64) {
+		if d <= 0 {
+			return // nothing crossed: the run in progress goes on
+		}
+		flush()
+		if solid {
+			return
+		}
+		pos := pattern[index] - left
+		for i := 0; i < index; i++ {
+			pos += pattern[i]
+		}
+		index, on, left = dashStart(pattern, pos+d)
 	}
 	for i := 0; i+1 < len(line.pts); i++ {
 		a, b := line.pts[i], line.pts[i+1]
 		segLen := math.Hypot(b.x-a.x, b.y-a.y)
-		at := 0.0
-		for segLen-at > left {
+		if math.IsNaN(segLen) || math.IsInf(segLen, 0) {
+			flush()
+			continue
+		}
+		t0, t1, vis := box.clip(a, b)
+		if !vis {
+			skip(segLen)
+			continue
+		}
+		at, end := t0*segLen, t1*segLen
+		skip(at)
+		pointAt := func(at float64) point {
+			if t := at / segLen; segLen > 0 {
+				return point{a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t}
+			}
+			return a
+		}
+		if (on || solid) && cur == nil {
+			cur = []point{pointAt(at)}
+		}
+		for !solid && end-at > left {
+			if *budget <= 0 {
+				solid = true
+				if cur == nil {
+					cur = []point{pointAt(at)}
+				}
+				break
+			}
 			at += left
-			t := at / segLen
-			toggle(point{a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t})
+			toggle(pointAt(at))
 			index, left = nextDash(pattern, index)
 		}
-		left -= segLen - at
-		if on {
-			cur = append(cur, b)
+		if !solid {
+			left -= end - at
+		}
+		if on || solid {
+			if t1 < 1 {
+				cur = append(cur, pointAt(end))
+			} else {
+				cur = append(cur, b)
+			}
+		}
+		if t1 < 1 {
+			skip(segLen - end)
 		}
 	}
-	if len(cur) > 1 {
-		out = append(out, polyline{pts: cur})
-	}
+	flush()
 	return out
 }
 
