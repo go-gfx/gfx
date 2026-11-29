@@ -116,6 +116,23 @@ type strokeOut struct {
 // Pieces are all-or-nothing, so a stroke can pass it by at most [maxPieceEdges].
 const DefaultStrokeEdgeBudget = 1 << 20
 
+// defaultBudgetFor is the budget a stroke gets when none was set: 256 edges per
+// unit of the surface's half-perimeter (a piece past that is far below a pixel
+// for any drawing a surface can show), at least 2^14 and at most
+// [DefaultStrokeEdgeBudget]. It depends on the surface alone, so a small page
+// is not charged for a large one's room. The sum is taken in float so a
+// 32-bit int cannot overflow.
+func defaultBudgetFor(w, h int) int {
+	n := 256 * (float64(w) + float64(h))
+	if !(n >= 1<<14) {
+		return 1 << 14
+	}
+	if n > DefaultStrokeEdgeBudget {
+		return DefaultStrokeEdgeBudget
+	}
+	return int(n)
+}
+
 // maxPieceEdges is the most edges one piece (a segment, a join, a cap) adds.
 const maxPieceEdges = 1100
 
@@ -179,7 +196,7 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 	rz.sc.stopped = false
 	o.limit = rz.edgeBudget
 	if o.limit <= 0 {
-		o.limit = DefaultStrokeEdgeBudget
+		o.limit = defaultBudgetFor(clampW, clampH)
 	}
 	o.truncated = false
 	// A width or limit that is not a plain number, or so large that the

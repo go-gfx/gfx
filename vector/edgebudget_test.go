@@ -28,6 +28,34 @@ func TestStrokeEdgeBudgetBoundsDots(t *testing.T) {
 	}
 }
 
+// The content stream `1 J [0.05] 0 d 200 w 0 50 m 1 5000 l S` on a small page,
+// with the default budget: the allocation depends on the surface, not the line.
+func TestStrokeRoundDotsDefaultBudgetAlloc(t *testing.T) {
+	var rz Rasterizer
+	p := (&Path{}).MoveTo(0, 50).LineTo(1, 5000)
+	style := StrokeStyle{Width: 200, Cap: RoundCap, Dash: []float64{0.05}}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	rz.StrokeWith(p, style, 100, 100)
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 24<<20 {
+		t.Errorf("allocated %d MB", got>>20)
+	}
+	if n := rz.EdgeCount(); n > defaultBudgetFor(100, 100)+maxPieceEdges {
+		t.Errorf("edges %d", n)
+	}
+}
+
+func TestDefaultBudgetFor(t *testing.T) {
+	for _, c := range []struct{ w, h, want int }{
+		{0, 0, 1 << 14}, {-5, -5, 1 << 14}, {100, 100, 51200}, {1 << 20, 1 << 20, DefaultStrokeEdgeBudget},
+	} {
+		if got := defaultBudgetFor(c.w, c.h); got != c.want {
+			t.Errorf("defaultBudgetFor(%d,%d) = %d, want %d", c.w, c.h, got, c.want)
+		}
+	}
+}
+
 func TestStrokeEdgeBudgetBoundsJoins(t *testing.T) {
 	var rz Rasterizer
 	rz.SetEdgeBudget(1 << 15)
