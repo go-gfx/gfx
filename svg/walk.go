@@ -40,7 +40,8 @@ type Solid struct {
 }
 
 // A Shape is one outline with the paint that draws it. The path is in DEVICE
-// space: the element's transform, the viewBox mapping and [Options.Scale] are
+// space: the element's transform, the viewBox mapping and the scale ([Options.Scale], or [Options.ScaleX] and
+// [Options.ScaleY] per axis) are
 // already applied, so a consumer places it with no further arithmetic.
 type Shape struct {
 	Path     *vector.Path
