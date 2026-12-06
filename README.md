@@ -50,9 +50,21 @@ inherit that.
 
 The embedded picture is refused from its **header**, through
 `image.DecodeConfig`, before anything is decoded: ⛔ a ceiling enforced after
-the allocation it bounds is not a ceiling, it is a comment. `Scale` counts
-towards it, because the surface is the product and only one of the two numbers
-is ours.
+the allocation it bounds is not a ceiling, it is a comment. `Scale` (and
+`ScaleX`/`ScaleY`) counts towards it, because the surface is the product and
+only one of the two numbers is ours.
+
+### One scale, or one per axis
+
+`svg.Options.Scale` is device pixels per user unit on both axes (default 2).
+`ScaleX` and `ScaleY` override it on one axis each; zero means "use `Scale`", so
+callers that set only `Scale` are unchanged. A 30×10 viewBox drawn into an
+18×40 box is `Options{ScaleX: 0.6, ScaleY: 4}`: the surface is 18×40 and the
+whole document is on it, instead of a uniform raster cropped by a blit. A stroke
+width is scaled by the geometric mean of the two factors (the square root of the
+matrix determinant), as under any non-uniform transform. The uniform path does
+the same arithmetic as before: same allocations (3338 per 50-rect document) and
+the same output, byte for byte.
 
 ## Untrusted input: every limit an SVG meets
 
@@ -66,7 +78,7 @@ cannot draw is still skipped.
 
 | resource | default | option |
 | --- | --- | --- |
-| surface (`width×height×Scale`), and an embedded `<image>` | 40 000 000 pixels | `MaxPixels` |
+| surface (`width×ScaleX × height×ScaleY`), and an embedded `<image>` | 40 000 000 pixels | `MaxPixels` |
 | document text | 8 MiB | `MaxBytes` |
 | XML elements | 100 000 | `MaxElements` |
 | element nesting | 256 | `MaxDepth` |
