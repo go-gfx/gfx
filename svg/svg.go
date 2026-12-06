@@ -58,9 +58,19 @@ import (
 
 // Options controls rasterization.
 type Options struct {
-	Scale float64    // device pixels per SVG user-unit (pt). <=0 defaults to 2.0
-	Ink   color.RGBA // colour used for the default black / currentColor fills
-	Paper color.RGBA // page background fill (the document's fill="white" rect). If Paper.A==0, no background is painted (transparent).
+	Scale float64 // device pixels per SVG user-unit (pt), both axes. <=0 defaults to 2.0
+
+	// ScaleX and ScaleY override Scale on one axis, so a document can be
+	// rasterised stretched (viewBox 30x10 into 18x40 pixels is ScaleX 0.6,
+	// ScaleY 4) instead of rendered small and stretched afterwards. Zero or
+	// negative means "use Scale" for that axis, so existing callers that set
+	// only Scale are unchanged. A stroke is scaled by the geometric mean of
+	// the two (the square root of the matrix determinant), as under any
+	// non-uniform transform; the surface and its ceilings are measured on the
+	// two axes together.
+	ScaleX, ScaleY float64
+	Ink            color.RGBA // colour used for the default black / currentColor fills
+	Paper          color.RGBA // page background fill (the document's fill="white" rect). If Paper.A==0, no background is painted (transparent).
 
 	// MaxPixels refuses a surface larger than this, and skips an embedded
 	// <image> larger than this. Zero means [DefaultMaxPixels].
@@ -482,10 +492,7 @@ func prepare(doc string, opt Options) (*renderer, state, int, int, error) {
 		return nil, state{}, 0, 0, errNoSVG
 	}
 
-	scale := opt.Scale
-	if scale <= 0 {
-		scale = 2.0
-	}
+	sx, sy := opt.axisScales()
 
 	vbMinX, vbMinY, vbW, vbH, ok := rootViewport(&root)
 	if !ok {
@@ -496,7 +503,7 @@ func prepare(doc string, opt Options) (*renderer, state, int, int, error) {
 	// float — 1e30 included — and converting that is implementation-defined:
 	// arm64 saturates to MaxInt64, amd64 gives MinInt64, and two saturated
 	// values multiplied wrap around to 1, which passes any ceiling.
-	fw, fh := math.Round(vbW*scale), math.Round(vbH*scale)
+	fw, fh := math.Round(vbW*sx), math.Round(vbH*sy)
 	if !(fw > 0 && fh > 0) { // false for NaN as well
 		return nil, state{}, 0, 0, errNoSVG
 	}
@@ -540,7 +547,7 @@ func prepare(doc string, opt Options) (*renderer, state, int, int, error) {
 	st := state{
 		// Scale to device pixels AND translate the viewBox minimum to the origin,
 		// so a viewBox like "0 -960 960 960" lands its content on the raster.
-		m:     matrix{scale, 0, 0, scale, -vbMinX * scale, -vbMinY * scale},
+		m:     matrix{sx, 0, 0, sy, -vbMinX * sx, -vbMinY * sy},
 		fill:  ink,
 		paint: true,
 		// The initial values from the SVG 1.1 property index: fill black,
@@ -563,6 +570,26 @@ func prepare(doc string, opt Options) (*renderer, state, int, int, error) {
 	// they are inherited by everything inside it.
 	st = r.applyPaintAttrs(&r.root, st)
 	return r, st, w, h, nil
+}
+
+// axisScales resolves Scale, ScaleX and ScaleY into the two factors. An axis
+// that names none (<=0) takes Scale, and a Scale that names none takes 2.0, so
+// the uniform path computes exactly what it always did. NaN is not "none": it
+// passes through and the surface check refuses it, as it always refused a NaN
+// Scale.
+func (o Options) axisScales() (sx, sy float64) {
+	s := o.Scale
+	if s <= 0 {
+		s = 2.0
+	}
+	sx, sy = o.ScaleX, o.ScaleY
+	if sx <= 0 {
+		sx = s
+	}
+	if sy <= 0 {
+		sy = s
+	}
+	return sx, sy
 }
 
 // rootViewport determines the SVG user-space origin (minX, minY) and dimensions
