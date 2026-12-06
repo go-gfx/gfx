@@ -60,11 +60,24 @@ only one of the two numbers is ours.
 `ScaleX` and `ScaleY` override it on one axis each; zero means "use `Scale`", so
 callers that set only `Scale` are unchanged. A 30×10 viewBox drawn into an
 18×40 box is `Options{ScaleX: 0.6, ScaleY: 4}`: the surface is 18×40 and the
-whole document is on it, instead of a uniform raster cropped by a blit. A stroke
-width is scaled by the geometric mean of the two factors (the square root of the
-matrix determinant), as under any non-uniform transform. The uniform path does
-the same arithmetic as before: same allocations (3338 per 50-rect document) and
-the same output, byte for byte.
+whole document is on it, instead of a uniform raster cropped by a blit. A NaN
+`Scale` is refused even when both axes are set.
+
+⚠ Shapes are exact under an anisotropic scale; **strokes and radial gradients
+are not stretched per axis.** A stroke width and a dash length are scaled by
+one number, the geometric mean of the two factors (the square root of the matrix
+determinant), so a horizontal and a vertical line of the same `stroke-width`
+come out equally thick, where a browser would draw them thicker along the
+stretched axis. A radial gradient keeps a circular radius from the same mean:
+an ellipse needs a transformed paint in package `vector`, a new API that this
+option does not need to exist. The uniform path does the same arithmetic as
+before: the same allocations (3338 or 3339 per 50-rect document, it varies by
+one between runs) and the same output, byte for byte.
+
+When an attribute is given twice under one local name, the **unprefixed** one
+(the SVG namespace) wins whatever the order: `x:viewBox="0 0 1 1" viewBox="0 0
+24 12"` is 24×12. A prefixed one (`xlink:href`) is used only when no unprefixed
+one exists.
 
 ## Untrusted input: every limit an SVG meets
 

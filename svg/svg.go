@@ -65,9 +65,16 @@ type Options struct {
 	// ScaleY 4) instead of rendered small and stretched afterwards. Zero or
 	// negative means "use Scale" for that axis, so existing callers that set
 	// only Scale are unchanged. A stroke is scaled by the geometric mean of
-	// the two (the square root of the matrix determinant), as under any
-	// non-uniform transform; the surface and its ceilings are measured on the
-	// two axes together.
+	// the two (the square root of the matrix determinant), one number for
+	// both directions: the stroke is NOT stretched per axis as a browser
+	// would draw it, so a horizontal and a vertical line of the same
+	// stroke-width come out equally thick, between what the two axes would
+	// give. Dash lengths and the radius of a radial gradient use the same
+	// mean, so a radial gradient stays CIRCULAR under an anisotropic scale
+	// (an ellipse needs a transformed paint in package vector, which is a
+	// new API, not a change here; the shapes themselves are exact). The
+	// surface and its ceilings are measured on the two axes together. A NaN
+	// Scale is refused even when both axes are set.
 	ScaleX, ScaleY float64
 	Ink            color.RGBA // colour used for the default black / currentColor fills
 	Paper          color.RGBA // page background fill (the document's fill="white" rect). If Paper.A==0, no background is painted (transparent).
@@ -131,15 +138,28 @@ type xnode struct {
 	Children []xnode    `xml:",any"`
 }
 
-// attr returns the value of the named attribute (namespace-insensitive) and
-// whether it was present.
+// attr returns the value of the named attribute and whether it was present.
+//
+// ⛔ Precedence when a name is given more than once: the UNPREFIXED attribute
+// (the one in the SVG namespace) wins, whatever the order, because that is the
+// one the format defines; a prefixed one (xlink:href, a foreign x:viewBox) is
+// used only when no unprefixed one exists, and among prefixed ones the first
+// wins. Taking the first of any prefix let `x:viewBox="0 0 1 1" viewBox="0 0
+// 24 12"` size a document from a foreign attribute.
 func (n *xnode) attr(name string) (string, bool) {
+	prefixed, found := "", false
 	for _, a := range n.Attrs {
-		if a.Name.Local == name {
+		if a.Name.Local != name {
+			continue
+		}
+		if a.Name.Space == "" {
 			return a.Value, true
 		}
+		if !found {
+			prefixed, found = a.Value, true
+		}
 	}
-	return "", false
+	return prefixed, found
 }
 
 // attrOr returns the named attribute or def when absent.
@@ -151,11 +171,21 @@ func (n *xnode) attrOr(name, def string) string {
 }
 
 // attrMap returns every attribute keyed by its namespace-insensitive local
-// name. When two attributes share a local name the last one wins.
+// name. When two attributes share a local name the unprefixed one wins
+// whatever the order, as in [xnode.attr]; among prefixed ones the first wins.
 func (n *xnode) attrMap() map[string]string {
 	m := make(map[string]string, len(n.Attrs))
 	for _, a := range n.Attrs {
-		m[a.Name.Local] = a.Value
+		if _, seen := m[a.Name.Local]; !seen {
+			m[a.Name.Local] = a.Value
+		}
+	}
+	done := make(map[string]bool, 0)
+	for _, a := range n.Attrs {
+		if a.Name.Space == "" && !done[a.Name.Local] {
+			m[a.Name.Local] = a.Value
+			done[a.Name.Local] = true
+		}
 	}
 	return m
 }
@@ -579,6 +609,9 @@ func prepare(doc string, opt Options) (*renderer, state, int, int, error) {
 // Scale.
 func (o Options) axisScales() (sx, sy float64) {
 	s := o.Scale
+	if s != s { // NaN: refused by the surface check even if both axes are set
+		return s, s
+	}
 	if s <= 0 {
 		s = 2.0
 	}
