@@ -241,7 +241,8 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 		}
 		return false
 	}
-	lines, _ := strokeLines(pth, style, box, gate)
+	defer rz.ds.release(o.limit)
+	lines, _ := rz.ds.strokeLines(pth, style, box, gate)
 	if rz.sc.stopped {
 		return o // abandoned: nothing of it is wanted
 	}
@@ -348,14 +349,68 @@ func discSteps(r float64) int {
 	return int(n)
 }
 
+// A dashScratch holds the runs one stroke is cut into, and is used again for the
+// next: a page of finely dashed lines would otherwise leave a megabyte of
+// garbage behind each. The points of every dash lie end to end in pts and each
+// run is a window on them. When pts grows, the runs already cut keep the array
+// they were cut in, which still holds what was written there.
+//
+// The gate a stroke is cut under ends the cutting at as many dashes and gaps as
+// the stroke may build edges, but a path of many points or sub-paths fills the
+// scratch without cutting any: release is what bounds the room kept.
+type dashScratch struct {
+	runs    []polyline
+	pts     []point
+	from    int // where in pts the run in progress begins; -1 when there is none
+	pattern []float64
+}
+
+// reset forgets the last stroke's runs, keeping the room they took. The runs are
+// cleared, since one cut before pts grew would keep the old array alive.
+func (ds *dashScratch) reset() {
+	clear(ds.runs)
+	ds.runs, ds.pts, ds.from = ds.runs[:0], ds.pts[:0], -1
+}
+
+// release is reset at the end of a stroke that could build limit edges. It also
+// lets go of an array larger than those edges: a run is the size of an edge and
+// a point half of one.
+func (ds *dashScratch) release(limit int) {
+	ds.reset()
+	if cap(ds.runs) > limit {
+		ds.runs = nil
+	}
+	if cap(ds.pts)/2 > limit {
+		ds.pts = nil
+	}
+}
+
+// add puts a point at the end of the run in progress, beginning one if there is
+// none.
+func (ds *dashScratch) add(p point) {
+	if ds.from < 0 {
+		ds.from = len(ds.pts)
+	}
+	ds.pts = append(ds.pts, p)
+}
+
+// flush ends the run in progress. One of a single point draws nothing.
+func (ds *dashScratch) flush() {
+	if ds.from >= 0 && len(ds.pts)-ds.from > 1 {
+		ds.runs = append(ds.runs, polyline{pts: ds.pts[ds.from:len(ds.pts):len(ds.pts)]})
+	}
+	ds.from = -1
+}
+
 // strokeLines flattens a path and applies the dash pattern, giving the runs
 // that actually get drawn. A sub-path with no segment in it is not strokeable
-// and contributes nothing.
+// and contributes nothing. The runs are ds's, and good until it is reset.
 //
 // gate is called with the count of pieces cut so far, each time one more is, and
 // ends the cutting when it says so: strokeLines then returns what it has and
 // aborted. A nil gate never ends it.
-func strokeLines(pth *Path, style StrokeStyle, box dashBox, gate func(made int) bool) (out []polyline, aborted bool) {
+func (ds *dashScratch) strokeLines(pth *Path, style StrokeStyle, box dashBox, gate func(made int) bool) (out []polyline, aborted bool) {
+	ds.reset()
 	budget := maxDashPieces
 	made := 0
 	for _, s := range pth.flatten(flattenTol) {
@@ -368,16 +423,14 @@ func strokeLines(pth *Path, style StrokeStyle, box dashBox, gate func(made int) 
 		}
 		line := polyline{pts: pts, closed: s.closed}
 		if !dashed(style) {
-			out = append(out, line)
+			ds.runs = append(ds.runs, line)
 			continue
 		}
-		pieces, ab := dashLineGated(line, style.Dash, style.DashPhase, box, &budget, &made, gate)
-		out = append(out, pieces...)
-		if ab {
-			return out, true
+		if ds.cut(line, style.Dash, style.DashPhase, box, &budget, &made, gate) {
+			return ds.runs, true
 		}
 	}
-	return out, false
+	return ds.runs, false
 }
 
 // dashed reports whether a style asks for a broken line at all.
@@ -439,46 +492,33 @@ func (bx dashBox) clip(a, b point) (t0, t1 float64, ok bool) {
 	return t0, t1, t0 <= t1
 }
 
-// dashLine cuts a run into the pieces a dash pattern leaves behind, inside box
-// only. budget is how many more pieces the stroke may cut, shared by all its
-// runs; once it is spent the visible rest of each run is drawn solid.
-func dashLine(line polyline, dash []float64, phase float64, box dashBox, budget *int) []polyline {
-	out, _ := dashLineGated(line, dash, phase, box, budget, new(int), nil)
-	return out
-}
-
-// dashLineGated is dashLine that also counts the pieces it cuts in *made and
-// asks gate after each; when gate says stop it returns at once with aborted.
-func dashLineGated(line polyline, dash []float64, phase float64, box dashBox, budget, made *int, gate func(int) bool) (out []polyline, aborted bool) {
+// cut adds to ds the pieces a dash pattern leaves of a run, inside box only.
+// budget is how many more pieces the stroke may cut, shared by all its runs;
+// once it is spent the visible rest of each run is drawn solid. The pieces cut
+// are counted in *made and gate, unless it is nil, is asked after each; when it
+// says stop, cut returns at once with aborted.
+func (ds *dashScratch) cut(line polyline, dash []float64, phase float64, box dashBox, budget, made *int, gate func(int) bool) (aborted bool) {
 	pattern := dash
 	if len(pattern)%2 == 1 {
 		// An odd pattern repeats to become even, so a single length means
 		// equal dashes and gaps, which is what every drawing model does.
-		pattern = append(append([]float64{}, dash...), dash...)
+		ds.pattern = append(append(ds.pattern[:0], dash...), dash...)
+		pattern = ds.pattern
 	}
 	index, on, left := dashStart(pattern, phase)
 
-	var cur []point
+	ds.from = -1
 	solid := false
 	if on {
-		cur = []point{line.pts[0]}
-	}
-	// flush ends the run in progress.
-	flush := func() {
-		if len(cur) > 1 {
-			out = append(out, polyline{pts: cur})
-		}
-		cur = nil
+		ds.add(line.pts[0])
 	}
 	// toggle ends the run in progress or begins one, at a point the
 	// pattern has just reached. A length of zero simply toggles twice in
 	// the same place, which leaves nothing behind — as it should.
 	toggle := func(p point) {
+		ds.add(p)
 		if on {
-			cur = append(cur, p)
-			flush()
-		} else {
-			cur = []point{p}
+			ds.flush()
 		}
 		on = !on
 		*budget--
@@ -493,7 +533,7 @@ func dashLineGated(line polyline, dash []float64, phase float64, box dashBox, bu
 		if d <= 0 {
 			return // nothing crossed: the run in progress goes on
 		}
-		flush()
+		ds.flush()
 		// (once solid the pattern state is no longer read, so moving it is harmless)
 		pos := pattern[index] - left
 		for i := 0; i < index; i++ {
@@ -505,7 +545,7 @@ func dashLineGated(line polyline, dash []float64, phase float64, box dashBox, bu
 		a, b := line.pts[i], line.pts[i+1]
 		segLen := math.Hypot(b.x-a.x, b.y-a.y)
 		if math.IsNaN(segLen) || math.IsInf(segLen, 0) {
-			flush()
+			ds.flush()
 			continue
 		}
 		t0, t1, vis := box.clip(a, b)
@@ -520,14 +560,14 @@ func dashLineGated(line polyline, dash []float64, phase float64, box dashBox, bu
 			t := at / math.Max(segLen, math.SmallestNonzeroFloat64)
 			return point{a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t}
 		}
-		if (on || solid) && cur == nil {
-			cur = []point{pointAt(at)}
+		if (on || solid) && ds.from < 0 {
+			ds.add(pointAt(at))
 		}
 		for !solid && !aborted && end-at > left {
 			if *budget <= 0 {
 				solid = true
-				if cur == nil {
-					cur = []point{pointAt(at)}
+				if ds.from < 0 {
+					ds.add(pointAt(at))
 				}
 				break
 			}
@@ -536,24 +576,24 @@ func dashLineGated(line polyline, dash []float64, phase float64, box dashBox, bu
 			index, left = nextDash(pattern, index)
 		}
 		if aborted {
-			return out, true
+			return true
 		}
 		if !solid {
 			left -= end - at
 		}
 		if on || solid {
 			if t1 < 1 {
-				cur = append(cur, pointAt(end))
+				ds.add(pointAt(end))
 			} else {
-				cur = append(cur, b)
+				ds.add(b)
 			}
 		}
 		if t1 < 1 {
 			skip(segLen - end)
 		}
 	}
-	flush()
-	return out, false
+	ds.flush()
+	return false
 }
 
 // nextDash steps to the following length in the pattern.

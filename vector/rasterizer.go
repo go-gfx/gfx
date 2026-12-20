@@ -16,9 +16,10 @@ package vector
 //
 // The zero Rasterizer is ready to use; it is not safe for concurrent use.
 type Rasterizer struct {
-	cov []float64 // coverage accumulator
-	so  strokeOut // the pieces one stroke is made of
-	sc  sweep     // the working set of one coverage scan
+	cov []float64   // coverage accumulator
+	ds  dashScratch // the runs one stroke is cut into
+	so  strokeOut   // the pieces one stroke is made of
+	sc  sweep       // the working set of one coverage scan
 
 	edgeBudget int // stroke edge ceiling; zero means DefaultStrokeEdgeBudget
 
