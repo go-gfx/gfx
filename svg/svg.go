@@ -713,7 +713,10 @@ func (r *renderer) applyPaintAttrs(n *xnode, st state) state {
 	if v, ok := n.attr("stroke-miterlimit"); ok {
 		// Below 1 is an error; the stroker's own default stands.
 		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f >= 1 {
-			st.miter = f
+			// A limit of 1000 already lets through every corner wider than a
+			// tenth of a degree; a file asking for more is asking for a miter
+			// reach of 1e7 half widths, not for a corner.
+			st.miter = min(f, maxMiterLimit)
 		}
 	}
 	if v, ok := n.attr("stroke-dasharray"); ok {

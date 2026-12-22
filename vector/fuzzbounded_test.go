@@ -58,19 +58,42 @@ func FuzzRasterBounded(f *testing.F) {
 	f.Add([]byte{255, 255, 255, 255, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 2, 2, 3, 3, 3})
 	// A cubic whose controls are a billion pixels off, stroked a billion wide,
 	// on a surface of a few thousand pixels: the work follows the surface.
-	f.Add([]byte{
-		5, 0, 1, 9, // Width 1e9
-		0, 0, // Cap, Join
-		7, 7, 0, // MiterLimit 0, DashPhase 0, no dash
-		0, 8, 0, 16, 8, 0, 16, // MoveTo 1,1
-		4, 5, 255, 255, 9, 5, 0, 1, 9, 7, 7, 5, 255, 255, 9, 8, 0, 80, 8, 0, 80, // CubicTo
-		5, // Close
-	})
+	f.Add(farOffCubicSeed)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if v := rasterBoundedViolation(data, func(n int) int { return n }); v != "" {
 			t.Fatal(v)
 		}
 	})
+}
+
+// farOffCubicSeed is a cubic whose controls are far off the surface, stroked a
+// billion wide.
+var farOffCubicSeed = []byte{
+	5, 0, 1, 9, // Width 1e9
+	0, 0, // Cap, Join
+	7, 7, 0, // MiterLimit 0, DashPhase 0, no dash
+	0, 8, 0, 16, 8, 0, 16, // MoveTo 1,1
+	4, 5, 255, 255, 9, 5, 0, 1, 9, 7, 7, 5, 255, 255, 9, 8, 0, 80, 8, 0, 80, // CubicTo
+	5, // Close
+}
+
+// The seed's work is counted, not timed: a few points flattened and a few
+// hundred edges, where the same curve unculled is tens of thousands of points.
+// With the cull off the count says so at once, however fast the host.
+func TestFarOffCubicSeedWorkCounted(t *testing.T) {
+	p, style := decodeFuzzStroke(farOffCubicSeed)
+	var rz Rasterizer
+	rz.SetEdgeBudget(strokeBound(48, 32))
+	rz.StrokeWith(p, style, 48, 32)
+	if rz.ds.flat > 512 {
+		t.Errorf("flattened %d points of a far-off cubic, want at most 512", rz.ds.flat)
+	}
+	if n := rz.EdgeCount(); n > 4096 {
+		t.Errorf("built %d edges, want at most 4096", n)
+	}
+	if rz.so.rows > 1<<16 {
+		t.Errorf("swept %v rows, want at most %d", rz.so.rows, 1<<16)
+	}
 }
 
 // rasterBoundedViolation draws what data describes and returns the first bound
@@ -80,6 +103,43 @@ func FuzzRasterBounded(f *testing.F) {
 func rasterBoundedViolation(data []byte, grant func(int) int) string {
 	{
 		const W, H = 48, 32
+		p, style := decodeFuzzStroke(data)
+		var rz Rasterizer
+		budget := strokeBound(W, H)
+		rz.SetEdgeBudget(grant(budget))
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		cov, _, _, w, h, ok := rz.StrokeWith(p, style, W, H)
+		if d := time.Since(start); d > fuzzTimeCeiling {
+			return fmt.Sprintf("stroke took %v on a %dx%d surface", d, W, H)
+		}
+		if ok && (len(cov) != w*h || w*h > W*H) {
+			return fmt.Sprintf("stroke grid %dx%d over a %dx%d surface", w, h, W, H)
+		}
+		if n := rz.EdgeCount(); n > budget+maxPieceEdges {
+			return fmt.Sprintf("stroke built %d edges, bound %d", n, budget+maxPieceEdges)
+		}
+		if rz.so.rows > maxStrokeRows+maxPieceEdges*H {
+			return fmt.Sprintf("stroke swept %v rows, bound %v", rz.so.rows, float64(maxStrokeRows))
+		}
+		for _, rule := range []FillRule{NonZero, EvenOdd} {
+			cov, _, _, w, h, ok = rz.Fill(p, rule, W, H)
+			if ok && (len(cov) != w*h || w*h > W*H) {
+				return fmt.Sprintf("fill grid %dx%d over a %dx%d surface", w, h, W, H)
+			}
+		}
+		runtime.ReadMemStats(&after)
+		if got := after.TotalAlloc - before.TotalAlloc; got > fuzzAllocCeiling {
+			return fmt.Sprintf("allocated %d MB for a %dx%d surface", got>>20, W, H)
+		}
+	}
+	return ""
+}
+
+// decodeFuzzStroke reads the path and the style a fuzz input describes.
+func decodeFuzzStroke(data []byte) (*Path, StrokeStyle) {
+	{
 		r := &fuzzReader{b: data}
 		style := StrokeStyle{
 			Width:      math.Abs(r.float()),
@@ -106,34 +166,8 @@ func rasterBoundedViolation(data []byte, grant func(int) int) string {
 				p.Close()
 			}
 		}
-		var rz Rasterizer
-		budget := strokeBound(W, H)
-		rz.SetEdgeBudget(grant(budget))
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		start := time.Now()
-		cov, _, _, w, h, ok := rz.StrokeWith(p, style, W, H)
-		if d := time.Since(start); d > fuzzTimeCeiling {
-			return fmt.Sprintf("stroke took %v on a %dx%d surface", d, W, H)
-		}
-		if ok && (len(cov) != w*h || w*h > W*H) {
-			return fmt.Sprintf("stroke grid %dx%d over a %dx%d surface", w, h, W, H)
-		}
-		if n := rz.EdgeCount(); n > budget+maxPieceEdges {
-			return fmt.Sprintf("stroke built %d edges, bound %d", n, budget+maxPieceEdges)
-		}
-		for _, rule := range []FillRule{NonZero, EvenOdd} {
-			cov, _, _, w, h, ok = rz.Fill(p, rule, W, H)
-			if ok && (len(cov) != w*h || w*h > W*H) {
-				return fmt.Sprintf("fill grid %dx%d over a %dx%d surface", w, h, W, H)
-			}
-		}
-		runtime.ReadMemStats(&after)
-		if got := after.TotalAlloc - before.TotalAlloc; got > fuzzAllocCeiling {
-			return fmt.Sprintf("allocated %d MB for a %dx%d surface", got>>20, W, H)
-		}
+		return p, style
 	}
-	return ""
 }
 
 // The oracle can fail: with the edge budget loosened past what the surface

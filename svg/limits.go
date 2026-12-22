@@ -45,6 +45,9 @@ const (
 	maxStops = 256
 	// maxDashes is the most entries a stroke-dasharray may have.
 	maxDashes = 64
+	// maxMiterLimit is the largest stroke-miterlimit used; a larger one is
+	// read as this.
+	maxMiterLimit = 1000
 	// maxCoord is the largest device-space coordinate, stroke width or length a
 	// shape may use, in pixels. Curves are flattened by bisection, and the number
 	// of pieces grows with the size of the curve: a control point at 1e300 asks

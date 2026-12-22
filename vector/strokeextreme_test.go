@@ -26,6 +26,11 @@ func TestStrokeExtremeGeometryReturnsPromptly(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var rz Rasterizer
+			if raceEnabled {
+				// The default row limit is seconds of sweep, minutes under the
+				// race detector and cover; the work counted below is the same.
+				rz.rowBudget = 1 << 20
+			}
 			done := make(chan struct{})
 			start := time.Now()
 			go func() {
@@ -40,6 +45,21 @@ func TestStrokeExtremeGeometryReturnsPromptly(t *testing.T) {
 			// 0.1 s here, 20 s on a loaded host under the race detector and cover;
 			// the unbounded work was past 100 s at this size.
 			t.Logf("took %v", time.Since(start))
+			// The bound itself is counted, so it holds on any host. A stroke a
+			// billion wide shows the whole curve, so its work is the ceilings of a
+			// curve's points and of the surface's edge budget; a thin one shows a
+			// few pixels of it, and the cull leaves a few points.
+			maxFlat, maxEdges := 512, 4096
+			if c.width > 1e6 {
+				maxFlat = flattenMaxCurvePoints + 16
+				maxEdges = defaultBudgetFor(c.w, c.h) + maxPieceEdges
+			}
+			if rz.ds.flat > maxFlat {
+				t.Errorf("flattened %d points, want at most %d", rz.ds.flat, maxFlat)
+			}
+			if n := rz.EdgeCount(); n > maxEdges {
+				t.Errorf("built %d edges, want at most %d", n, maxEdges)
+			}
 		})
 	}
 }
@@ -137,8 +157,8 @@ func TestStrokeRowWorkBounded(t *testing.T) {
 // culling yields fewer points than flattening to tolerance, and the same
 // points when the curve crosses the box.
 func TestFlattenQuadCullsWhatMissesTheBox(t *testing.T) {
-	box := &dashBox{x0: 0, y0: 0, x1: 16, y1: 16}
-	count := func(cx, cy float64, cull *dashBox) int {
+	box := &flatCull{box: dashBox{x0: 0, y0: 0, x1: 16, y1: 16}}
+	count := func(cx, cy float64, cull *flatCull) int {
 		budget := flattenMaxCurvePoints
 		return len(flattenQuad(nil, 1, 1, cx, cy, 5, 5, flattenTol, flattenMaxDepth, &budget, cull))
 	}
