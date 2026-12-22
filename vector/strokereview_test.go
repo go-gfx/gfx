@@ -296,3 +296,26 @@ func TestStrokeDashPiecesTiedToBudget(t *testing.T) {
 		}
 	}
 }
+
+// takeOver with no cull, or with nothing recorded, hands back what it was
+// given; it never reaches into a nil cull. The recover turns a nil dereference
+// into an assertion, so the guard is held by a failed check and not by a crash.
+func TestTakeOverWithoutCullChangesNothing(t *testing.T) {
+	over := []segOver{{i: 1, l: 2}}
+	check := func(name string, cull *flatCull) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("%s: takeOver panicked: %v", name, r)
+			}
+		}()
+		if got := takeOver(over, cull); len(got) != 1 || got[0] != over[0] {
+			t.Errorf("%s: takeOver = %v, want %v", name, got, over)
+		}
+	}
+	check("nil cull", nil)
+	check("empty cull", &flatCull{})
+	c := &flatCull{over: []segOver{{i: 3, l: 4}}}
+	if got := takeOver(over, c); len(got) != 2 || got[1].i != 3 || len(c.over) != 0 {
+		t.Errorf("takeOver = %v, cull left %v", got, c.over)
+	}
+}
