@@ -330,9 +330,11 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 		*budget--
 		return append(out, point{x1, y1})
 	}
+	if cull != nil && cull.exact && cull.misses3(x0, y0, cx, cy, x1, y1) {
+		cull.keepQuad(len(out)-1, x0, y0, cx, cy, x1, y1, tol, depth, budget)
+	}
 	if cull != nil && cull.misses3(x0, y0, cx, cy, x1, y1) {
 		*budget--
-		cull.keepQuad(len(out)-1, x0, y0, cx, cy, x1, y1, tol, depth, budget)
 		return append(out, point{x1, y1})
 	}
 	x01, y01 := (x0+cx)/2, (y0+cy)/2
@@ -344,24 +346,18 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 }
 
 // keepQuad and keepCubic record, for an exact cull, the true length of the
-// curve a chord stands for. The caller has charged the chord one point; an
-// exact cull gives it back, because the counting pass spends the budget itself.
+// curve a chord stands for. They run just before the chord is cut, and the
+// counting pass spends the budget itself, ahead of the chord's own point.
 func (c *flatCull) keepQuad(seg int, x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int) {
-	if c.exact {
-		*budget++
-		l := 0.0
-		lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, budget, &l)
-		c.over = append(c.over, segOver{seg, l})
-	}
+	l := 0.0
+	lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, budget, &l)
+	c.over = append(c.over, segOver{seg, l})
 }
 
 func (c *flatCull) keepCubic(seg int, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int) {
-	if c.exact {
-		*budget++
-		l := 0.0
-		lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, budget, &l)
-		c.over = append(c.over, segOver{seg, l})
-	}
+	l := 0.0
+	lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, budget, &l)
+	c.over = append(c.over, segOver{seg, l})
 }
 
 // misses3 and misses4 ask the cull's box; the cull is never nil where they are
@@ -396,9 +392,11 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 		*budget--
 		return append(out, point{x1, y1})
 	}
+	if cull != nil && cull.exact && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
+		cull.keepCubic(len(out)-1, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, budget)
+	}
 	if cull != nil && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
 		*budget--
-		cull.keepCubic(len(out)-1, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, budget)
 		return append(out, point{x1, y1})
 	}
 	x01, y01 := (x0+c1x)/2, (y0+c1y)/2
