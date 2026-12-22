@@ -210,7 +210,13 @@ func (p *Path) finite() bool {
 // beziers until each segment is within tol of the true curve. A drawing command
 // issued before any MoveTo implicitly starts a sub-path at the current point
 // (initially the origin); a Close before any point is a no-op.
-func (p *Path) flatten(tol float64) []subpath {
+func (p *Path) flatten(tol float64) []subpath { return p.flattenIn(tol, nil) }
+
+// flattenIn is flatten with a cull box: pieces of a curve that stay wholly
+// outside it are left as one chord each instead of being subdivided to the
+// tolerance, so the work follows what can touch the box and not how far off it
+// the curve's control points are. A nil cull flattens every curve in full.
+func (p *Path) flattenIn(tol float64, cull *dashBox) []subpath {
 	if !p.finite() {
 		return nil
 	}
@@ -243,14 +249,14 @@ func (p *Path) flatten(tol float64) []subpath {
 			ensure()
 			budget := min(flattenMaxCurvePoints, pathLeft)
 			was := budget
-			cur.pts = flattenQuad(cur.pts, cx, cy, s.cx1, s.cy1, s.x, s.y, tol, flattenMaxDepth, &budget)
+			cur.pts = flattenQuad(cur.pts, cx, cy, s.cx1, s.cy1, s.x, s.y, tol, flattenMaxDepth, &budget, cull)
 			pathLeft -= was - budget
 			cx, cy = s.x, s.y
 		case opCubic:
 			ensure()
 			budget := min(flattenMaxCurvePoints, pathLeft)
 			was := budget
-			cur.pts = flattenCubic(cur.pts, cx, cy, s.cx1, s.cy1, s.cx2, s.cy2, s.x, s.y, tol, flattenMaxDepth, &budget)
+			cur.pts = flattenCubic(cur.pts, cx, cy, s.cx1, s.cy1, s.cx2, s.cy2, s.x, s.y, tol, flattenMaxDepth, &budget, cull)
 			pathLeft -= was - budget
 			cx, cy = s.x, s.y
 		default: // opClose
@@ -268,25 +274,49 @@ func (p *Path) flatten(tol float64) []subpath {
 // P0(x0,y0)-control(cx,cy)-P1(x1,y1) to out, EXCLUDING the start point P0 (the
 // caller already holds it). It subdivides at the midpoint until the control lies
 // within tol of the P0->P1 chord, or the depth budget runs out.
-func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int) []point {
+//
+// A piece whose control hull lies wholly outside cull is finished with one
+// chord, for the curve never enters the box there. A nil cull culls nothing.
+func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int, cull *dashBox) []point {
 	if depth <= 0 || *budget <= 1 || distToLine(cx, cy, x0, y0, x1, y1) <= tol {
+		*budget--
+		return append(out, point{x1, y1})
+	}
+	if cull != nil && cull.misses3(x0, y0, cx, cy, x1, y1) {
 		*budget--
 		return append(out, point{x1, y1})
 	}
 	x01, y01 := (x0+cx)/2, (y0+cy)/2
 	x12, y12 := (cx+x1)/2, (cy+y1)/2
 	xm, ym := (x01+x12)/2, (y01+y12)/2
-	out = flattenQuad(out, x0, y0, x01, y01, xm, ym, tol, depth-1, budget)
-	out = flattenQuad(out, xm, ym, x12, y12, x1, y1, tol, depth-1, budget)
+	out = flattenQuad(out, x0, y0, x01, y01, xm, ym, tol, depth-1, budget, cull)
+	out = flattenQuad(out, xm, ym, x12, y12, x1, y1, tol, depth-1, budget, cull)
 	return out
+}
+
+// misses3 reports whether the box of three points lies wholly outside bx.
+func (b *dashBox) misses3(x0, y0, x1, y1, x2, y2 float64) bool {
+	return max(x0, x1, x2) < b.x0 || min(x0, x1, x2) > b.x1 ||
+		max(y0, y1, y2) < b.y0 || min(y0, y1, y2) > b.y1
+}
+
+// misses4 reports whether the box of four points lies wholly outside b.
+func (b *dashBox) misses4(x0, y0, x1, y1, x2, y2, x3, y3 float64) bool {
+	return max(x0, x1, x2, x3) < b.x0 || min(x0, x1, x2, x3) > b.x1 ||
+		max(y0, y1, y2, y3) < b.y0 || min(y0, y1, y2, y3) > b.y1
 }
 
 // flattenCubic appends the flattened vertices of the cubic bezier
 // P0-c1-c2-P1 to out, EXCLUDING the start point P0. It subdivides at the
 // midpoint until both controls lie within tol of the P0->P1 chord, or the depth
 // budget runs out.
-func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int) []point {
+// A cull box ends a piece wholly outside it with one chord, as in [flattenQuad].
+func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int, cull *dashBox) []point {
 	if depth <= 0 || *budget <= 1 || (distToLine(c1x, c1y, x0, y0, x1, y1) <= tol && distToLine(c2x, c2y, x0, y0, x1, y1) <= tol) {
+		*budget--
+		return append(out, point{x1, y1})
+	}
+	if cull != nil && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
 		*budget--
 		return append(out, point{x1, y1})
 	}
@@ -296,8 +326,8 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 	x012, y012 := (x01+x12)/2, (y01+y12)/2
 	x123, y123 := (x12+x23)/2, (y12+y23)/2
 	xm, ym := (x012+x123)/2, (y012+y123)/2
-	out = flattenCubic(out, x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1, budget)
-	out = flattenCubic(out, xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1, budget)
+	out = flattenCubic(out, x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1, budget, cull)
+	out = flattenCubic(out, xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1, budget, cull)
 	return out
 }
 

@@ -5,6 +5,7 @@ import (
 	"math"
 	"runtime"
 	"testing"
+	"time"
 )
 
 // fuzzReader decodes fuzz bytes into the numbers of a drawing: ordinary
@@ -55,6 +56,16 @@ func FuzzRasterBounded(f *testing.F) {
 	f.Add([]byte{0, 8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
 	f.Add([]byte{1, 40, 0, 0, 0, 0, 1, 255, 0, 3, 3, 3, 3, 3, 3, 2, 2, 2})
 	f.Add([]byte{255, 255, 255, 255, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 2, 2, 3, 3, 3})
+	// A cubic whose controls are a billion pixels off, stroked a billion wide,
+	// on a surface of a few thousand pixels: the work follows the surface.
+	f.Add([]byte{
+		5, 0, 1, 9, // Width 1e9
+		0, 0, // Cap, Join
+		7, 7, 0, // MiterLimit 0, DashPhase 0, no dash
+		0, 8, 0, 16, 8, 0, 16, // MoveTo 1,1
+		4, 5, 255, 255, 9, 5, 0, 1, 9, 7, 7, 5, 255, 255, 9, 8, 0, 80, 8, 0, 80, // CubicTo
+		5, // Close
+	})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if v := rasterBoundedViolation(data, func(n int) int { return n }); v != "" {
 			t.Fatal(v)
@@ -100,7 +111,11 @@ func rasterBoundedViolation(data []byte, grant func(int) int) string {
 		rz.SetEdgeBudget(grant(budget))
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
+		start := time.Now()
 		cov, _, _, w, h, ok := rz.StrokeWith(p, style, W, H)
+		if d := time.Since(start); d > fuzzTimeCeiling {
+			return fmt.Sprintf("stroke took %v on a %dx%d surface", d, W, H)
+		}
 		if ok && (len(cov) != w*h || w*h > W*H) {
 			return fmt.Sprintf("stroke grid %dx%d over a %dx%d surface", w, h, W, H)
 		}
@@ -152,3 +167,7 @@ func strokeBound(w, h int) int { return 256 * (w + h) }
 // fuzzAllocCeiling is what one fuzz iteration may allocate in all: the flatten
 // ceiling (2^20 points) dominates it, and it does not depend on input values.
 const fuzzAllocCeiling = 512 << 20
+
+// fuzzTimeCeiling is how long one stroke may take on the fuzz surface; the
+// bound is generous, a loaded runner must not trip it, a hang must.
+const fuzzTimeCeiling = 10 * time.Second

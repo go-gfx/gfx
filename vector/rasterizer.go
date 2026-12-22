@@ -21,7 +21,8 @@ type Rasterizer struct {
 	so  strokeOut   // the pieces one stroke is made of
 	sc  sweep       // the working set of one coverage scan
 
-	edgeBudget int // stroke edge ceiling; zero means DefaultStrokeEdgeBudget
+	edgeBudget int     // stroke edge ceiling; zero means DefaultStrokeEdgeBudget
+	rowBudget  float64 // stroke scanline-crossing ceiling; zero means rowLimitFor the surface
 
 	filled    bool // the last call was a Fill, and EdgeCount reads fillEdgeN
 	fillEdgeN int  // the edges the last Fill built

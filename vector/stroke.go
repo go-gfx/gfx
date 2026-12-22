@@ -106,8 +106,21 @@ type polyline struct {
 type strokeOut struct {
 	edges                  []edge
 	minX, minY, maxX, maxY float64
-	limit                  int  // edges past which no further piece is begun
-	truncated              bool // a piece was refused for want of budget
+	limit                  int     // edges past which no further piece is begun
+	truncated              bool    // a piece was refused for want of budget
+	rows                   float64 // scanlines the edges so far cross, on the surface
+	clipH                  float64 // the surface's height, in rows
+	rowLimit               float64 // rows past which no further piece is begun
+}
+
+// rowLimitFor is how many (edge, scanline) crossings one stroke may ask of the
+// sweep on a w x h surface: its cost is that count (times a log), whatever the
+// number of edges, and edges as long as the surface is tall each cost a row
+// apiece. 2^22 plus 1024 a unit of half-perimeter is about a second at the
+// worst, and a thousand full-height lines of a 4096 page fit; a stroke past it
+// is refused further pieces like one past its edge budget.
+func rowLimitFor(w, h int) float64 {
+	return 1<<22 + 1024*(math.Max(float64(w), 0)+math.Max(float64(h), 0))
 }
 
 // DefaultStrokeEdgeBudget is how many edges one stroke may build unless
@@ -141,11 +154,12 @@ const maxPieceEdges = 1100
 const pollEvery = 64
 
 // full reports whether the edge budget is spent.
-func (o *strokeOut) full() bool { return len(o.edges) >= o.limit }
+func (o *strokeOut) full() bool { return len(o.edges) >= o.limit || o.rows >= o.rowLimit }
 
 // reset empties the accumulator, keeping whatever room the last stroke needed.
 func (o *strokeOut) reset(edges []edge) {
 	o.edges = edges[:0]
+	o.rows = 0
 	o.minX, o.minY = math.Inf(1), math.Inf(1)
 	o.maxX, o.maxY = math.Inf(-1), math.Inf(-1)
 }
@@ -168,6 +182,7 @@ func (o *strokeOut) poly(pts []point) {
 	for i := range pts {
 		j := (i + 1) % len(pts)
 		o.edges = append(o.edges, edge{pts[i].x, pts[i].y, pts[j].x, pts[j].y})
+		o.rows += max(0, min(max(pts[i].y, pts[j].y), o.clipH)-max(min(pts[i].y, pts[j].y), 0))
 		o.cover(pts[i].x, pts[i].y)
 	}
 }
@@ -194,6 +209,11 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 	hw := style.Width / 2
 	o := &rz.so
 	o.reset(o.edges)
+	o.clipH = float64(clampH)
+	o.rowLimit = rz.rowBudget
+	if o.rowLimit <= 0 {
+		o.rowLimit = rowLimitFor(clampW, clampH)
+	}
 	rz.sc.stopped = false
 	o.limit = rz.edgeBudget
 	if o.limit <= 0 {
@@ -413,7 +433,7 @@ func (ds *dashScratch) strokeLines(pth *Path, style StrokeStyle, box dashBox, ga
 	ds.reset()
 	budget := maxDashPieces
 	made := 0
-	for _, s := range pth.flatten(flattenTol) {
+	for _, s := range pth.flattenIn(flattenTol, &box) {
 		if len(s.pts) < 2 {
 			continue
 		}
