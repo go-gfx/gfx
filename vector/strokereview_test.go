@@ -126,7 +126,7 @@ func TestStrokeDensePlotNotTruncated(t *testing.T) {
 		t.Fatal("nothing drawn")
 	}
 	if rz.Truncated() {
-		t.Errorf("a 2000-sample full-height plot was truncated")
+		t.Errorf("a 3200-sample full-height plot was truncated")
 	}
 }
 

@@ -235,14 +235,18 @@ func (p *Path) flatten(tol float64) []subpath {
 //
 // A chord is shorter than the arc it stands for, which would move every dash
 // after it. With exact set, the arc is therefore still walked, subdivision for
-// subdivision as a full flattening would (so against the same budget), but only
-// to add up its length: nothing is stored, and the chord's true length is
+// subdivision as a full flattening would, against an allowance of its own (lenLeft), but
+// only to add up its length: nothing is stored, and the chord's true length is
 // recorded in over. The dash phase comes out as the full flattening's, in O(1)
-// memory and in time bounded by the point budget.
+// memory and in time bounded by that allowance.
 type flatCull struct {
 	box   dashBox
 	exact bool
 	over  []segOver // chords of the curve in progress whose length is not their own
+	// lenLeft is how many vertices all the counting passes of one flattening may
+	// still spend: a budget of their own, so measuring what is off the box never
+	// takes from the budget that flattens what is on it.
+	lenLeft int
 }
 
 // A segOver says that segment i of a subpath (from pts[i] to pts[i+1]) stands
@@ -331,7 +335,7 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 		return append(out, point{x1, y1})
 	}
 	if cull != nil && cull.exact && cull.misses3(x0, y0, cx, cy, x1, y1) {
-		cull.keepQuad(len(out)-1, x0, y0, cx, cy, x1, y1, tol, depth, budget)
+		cull.keepQuad(len(out)-1, x0, y0, cx, cy, x1, y1, tol, depth)
 	}
 	if cull != nil && cull.misses3(x0, y0, cx, cy, x1, y1) {
 		*budget--
@@ -346,19 +350,30 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 }
 
 // keepQuad and keepCubic record, for an exact cull, the true length of the
-// curve a chord stands for. They run just before the chord is cut, and the
-// counting pass spends the budget itself, ahead of the chord's own point.
-func (c *flatCull) keepQuad(seg int, x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int) {
+// curve a chord stands for. They run just before the chord is cut. The counting
+// pass spends c.lenLeft, never the flattening budget, which is left to the
+// curves that show: a culled curve costs its counting pass n from one and its
+// chord 1 from the other, and a path of curves off the surface cannot leave the
+// ones on it to be drawn as chords. Time is bounded all the same, by lenLeft
+// (see [lenAllowance]).
+func (c *flatCull) keepQuad(seg int, x0, y0, cx, cy, x1, y1, tol float64, depth int) {
 	l := 0.0
-	lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, budget, &l)
+	lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, &c.lenLeft, &l)
 	c.over = append(c.over, segOver{seg, l})
 }
 
-func (c *flatCull) keepCubic(seg int, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int) {
+func (c *flatCull) keepCubic(seg int, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int) {
 	l := 0.0
-	lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, budget, &l)
+	lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, &c.lenLeft, &l)
 	c.over = append(c.over, segOver{seg, l})
 }
+
+// lenAllowance is how many vertices the counting passes of one stroke's
+// flattening may spend in all, wherever the curves are: as many as a path may be
+// flattened into, so a hostile path costs them at most that much time. Past it a
+// curve off the box is measured by its chord, which only moves the dashes after
+// it.
+const lenAllowance = flattenMaxPathPoints
 
 // misses3 and misses4 ask the cull's box; the cull is never nil where they are
 // called.
@@ -393,7 +408,7 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 		return append(out, point{x1, y1})
 	}
 	if cull != nil && cull.exact && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
-		cull.keepCubic(len(out)-1, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, budget)
+		cull.keepCubic(len(out)-1, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth)
 	}
 	if cull != nil && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
 		*budget--

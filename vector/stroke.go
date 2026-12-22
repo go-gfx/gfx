@@ -284,13 +284,14 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 		}
 		return false
 	}
-	// made counts the dashes and the gaps between them, and a dash is at least
-	// one four-edge segment: past limit/2 of them the dashes alone have built
-	// more edges than the budget holds, so what is cut after that is never drawn
-	// but is held in memory. The stop function is asked every pollEvery pieces,
-	// so it does not wait for the whole line to be cut either.
+	// The runs cut count the edges they will build, four to a segment that has a
+	// length (a zero-length dash builds none, so a line of them is never cut
+	// short): past the budget the dashes alone have built more edges than it
+	// holds, so what is cut after that is never drawn but is held in memory. The
+	// stop function is asked every pollEvery pieces (made, dashes and gaps), so it
+	// does not wait for the whole line to be cut either.
 	gate := func(made int) bool {
-		if made > o.limit/2 {
+		if rz.ds.edges > o.limit {
 			o.truncated = true
 			return true
 		}
@@ -423,6 +424,7 @@ type dashScratch struct {
 	from    int // where in pts the run in progress begins; -1 when there is none
 	pattern []float64
 	flat    int // points the last stroke's flattening made: its work, for the tests
+	edges   int // edges the runs cut so far will build at the least (see flush)
 	cull    flatCull
 }
 
@@ -430,7 +432,7 @@ type dashScratch struct {
 // cleared, since one cut before pts grew would keep the old array alive.
 func (ds *dashScratch) reset() {
 	clear(ds.runs)
-	ds.runs, ds.pts, ds.from = ds.runs[:0], ds.pts[:0], -1
+	ds.runs, ds.pts, ds.from, ds.edges = ds.runs[:0], ds.pts[:0], -1, 0
 }
 
 // release is reset at the end of a stroke that could build limit edges. It also
@@ -458,7 +460,15 @@ func (ds *dashScratch) add(p point) {
 // flush ends the run in progress. One of a single point draws nothing.
 func (ds *dashScratch) flush() {
 	if ds.from >= 0 && len(ds.pts)-ds.from > 1 {
-		ds.runs = append(room(ds.runs), polyline{pts: ds.pts[ds.from:len(ds.pts):len(ds.pts)]})
+		run := ds.pts[ds.from:len(ds.pts):len(ds.pts)]
+		ds.runs = append(room(ds.runs), polyline{pts: run})
+		// The four edges of each segment that has a length: what drawing the run
+		// builds at the least, joins and caps aside.
+		for i := 0; i+1 < len(run); i++ {
+			if run[i] != run[i+1] {
+				ds.edges += 4
+			}
+		}
 	}
 	ds.from = -1
 }
@@ -481,7 +491,7 @@ func (ds *dashScratch) strokeLines(pth *Path, style StrokeStyle, box dashBox, ma
 	// A piece of a curve outside the box is one chord. For a dashed path the
 	// chord's arc is still measured (see flatCull), so every dash after it falls
 	// where a full flattening puts it.
-	ds.cull = flatCull{box: box, exact: dashed(style), over: ds.cull.over[:0]}
+	ds.cull = flatCull{box: box, exact: dashed(style), over: ds.cull.over[:0], lenLeft: lenAllowance}
 	subs := pth.flattenIn(flattenTol, &ds.cull, maxPts)
 	ds.flat = 0
 	for _, s := range subs {
