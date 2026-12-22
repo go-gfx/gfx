@@ -194,9 +194,6 @@ type subpath struct {
 
 // takeOver moves what the curve just flattened recorded in cull into over.
 func takeOver(over []segOver, cull *flatCull) []segOver {
-	if cull == nil || len(cull.over) == 0 {
-		return over
-	}
 	over = append(over, cull.over...)
 	cull.over = cull.over[:0]
 	return over
@@ -296,7 +293,9 @@ func (p *Path) flattenIn(tol float64, cull *flatCull, maxPts int) []subpath {
 			budget := min(flattenMaxCurvePoints, pathLeft)
 			was := budget
 			cur.pts = flattenQuad(cur.pts, cx, cy, s.cx1, s.cy1, s.x, s.y, tol, flattenMaxDepth, &budget, cull)
-			cur.over = takeOver(cur.over, cull)
+			if cull != nil {
+				cur.over = takeOver(cur.over, cull)
+			}
 			pathLeft -= was - budget
 			cx, cy = s.x, s.y
 		case opCubic:
@@ -304,7 +303,9 @@ func (p *Path) flattenIn(tol float64, cull *flatCull, maxPts int) []subpath {
 			budget := min(flattenMaxCurvePoints, pathLeft)
 			was := budget
 			cur.pts = flattenCubic(cur.pts, cx, cy, s.cx1, s.cy1, s.cx2, s.cy2, s.x, s.y, tol, flattenMaxDepth, &budget, cull)
-			cur.over = takeOver(cur.over, cull)
+			if cull != nil {
+				cur.over = takeOver(cur.over, cull)
+			}
 			pathLeft -= was - budget
 			cx, cy = s.x, s.y
 		default: // opClose
