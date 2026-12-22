@@ -330,7 +330,7 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 		*budget--
 		return append(out, point{x1, y1})
 	}
-	if cull != nil && cull.box.misses3(x0, y0, cx, cy, x1, y1) {
+	if cull != nil && cull.misses3(x0, y0, cx, cy, x1, y1) {
 		if cull.exact {
 			l := 0.0
 			lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, budget, &l)
@@ -346,6 +346,16 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 	out = flattenQuad(out, x0, y0, x01, y01, xm, ym, tol, depth-1, budget, cull)
 	out = flattenQuad(out, xm, ym, x12, y12, x1, y1, tol, depth-1, budget, cull)
 	return out
+}
+
+// misses3 and misses4 ask the cull's box; the cull is never nil where they are
+// called.
+func (c *flatCull) misses3(x0, y0, x1, y1, x2, y2 float64) bool {
+	return c.box.misses3(x0, y0, x1, y1, x2, y2)
+}
+
+func (c *flatCull) misses4(x0, y0, x1, y1, x2, y2, x3, y3 float64) bool {
+	return c.box.misses4(x0, y0, x1, y1, x2, y2, x3, y3)
 }
 
 // misses3 reports whether the box of three points lies wholly outside bx.
@@ -370,7 +380,7 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 		*budget--
 		return append(out, point{x1, y1})
 	}
-	if cull != nil && cull.box.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
+	if cull != nil && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
 		if cull.exact {
 			l := 0.0
 			lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, budget, &l)
