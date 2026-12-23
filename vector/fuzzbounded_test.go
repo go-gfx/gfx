@@ -91,7 +91,7 @@ func TestFarOffCubicSeedWorkCounted(t *testing.T) {
 	if n := rz.EdgeCount(); n > 4096 {
 		t.Errorf("built %d edges, want at most 4096", n)
 	}
-	if rz.so.rows > 1<<16 {
+	if rz.so.swept() > 1<<16 {
 		t.Errorf("swept %v rows, want at most %d", rz.so.rows, 1<<16)
 	}
 }
@@ -138,7 +138,7 @@ func boundedViolation(p *Path, style StrokeStyle, W, H int, grant func(int) int,
 		if n := rz.EdgeCount(); n > budget+maxPieceEdges {
 			return fmt.Sprintf("stroke built %d edges, bound %d", n, budget+maxPieceEdges)
 		}
-		if !(rz.so.rows <= rowBound+maxPieceEdges*float64(H)) { // false for NaN too
+		if !(rz.so.swept() <= rowBound+maxPieceEdges*float64(H)) { // false for NaN too
 			return fmt.Sprintf("stroke swept %v rows, bound %v", rz.so.rows, rowBound)
 		}
 		for _, rule := range []FillRule{NonZero, EvenOdd} {
@@ -257,7 +257,7 @@ func TestStrokeRowLimitIsReachedAndHeld(t *testing.T) {
 	if !rz.Truncated() {
 		t.Errorf("a stroke of 12000 full-height swings was not truncated")
 	}
-	if rz.so.rows < maxStrokeRows || rz.so.rows > maxStrokeRows+maxPieceEdges*H {
+	if rz.so.swept() < maxStrokeRows || rz.so.rows > maxStrokeRows+maxPieceEdges*H {
 		t.Errorf("swept %v rows, want from %d to %d", rz.so.rows, maxStrokeRows, maxStrokeRows+maxPieceEdges*H)
 	}
 }

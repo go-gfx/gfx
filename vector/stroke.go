@@ -123,7 +123,8 @@ type strokeOut struct {
 	minX, minY, maxX, maxY float64
 	limit                  int     // edges past which no further piece is begun
 	truncated              bool    // a piece was refused for want of budget
-	rows                   float64 // scanlines the edges so far cross, on the surface
+	rows                   float64 // scanlines the first rowsAt edges cross, on the surface
+	rowsAt                 int     // how many edges rows has counted
 	clipH                  float64 // the surface's height, in rows
 	rowLimit               float64 // rows past which no further piece is begun
 }
@@ -183,12 +184,23 @@ const maxPieceEdges = 1100
 const pollEvery = 64
 
 // full reports whether the edge budget is spent.
-func (o *strokeOut) full() bool { return len(o.edges) >= o.limit || o.rows >= o.rowLimit }
+func (o *strokeOut) full() bool {
+	if len(o.edges) >= o.limit {
+		return true
+	}
+	// Each uncounted edge adds at most clipH rows: when even that cannot reach
+	// the limit, the exact count is not needed yet.
+	if float64(len(o.edges)-o.rowsAt)*o.clipH+o.rows < o.rowLimit {
+		return false
+	}
+	o.catchUp()
+	return o.rows >= o.rowLimit
+}
 
 // reset empties the accumulator, keeping whatever room the last stroke needed.
 func (o *strokeOut) reset(edges []edge) {
 	o.edges = edges[:0]
-	o.rows = 0
+	o.rows, o.rowsAt = 0, 0
 	o.minX, o.minY = math.Inf(1), math.Inf(1)
 	o.maxX, o.maxY = math.Inf(-1), math.Inf(-1)
 }
@@ -214,23 +226,38 @@ func (o *strokeOut) poly(pts []point) {
 	for i := range pts {
 		j := (i + 1) % len(pts)
 		o.edges = append(o.edges, edge{pts[i].x, pts[i].y, pts[j].x, pts[j].y})
-		// Plain comparisons, not min and max: those handle NaN and cost a few
-		// ns an edge on the hot path. A NaN end adds nothing.
-		y0, y1 := pts[i].y, pts[j].y
+		o.cover(pts[i].x, pts[i].y)
+	}
+}
+
+// swept is the exact count of rows the stroke's edges cross.
+func (o *strokeOut) swept() float64 {
+	o.catchUp()
+	return o.rows
+}
+
+// catchUp counts the rows of the edges built since the last count: the work
+// is kept off the per-edge path and done only when the limit could be near.
+// Plain comparisons, not min and max, which handle NaN; a NaN end adds nothing.
+func (o *strokeOut) catchUp() {
+	rows, clipH := 0.0, o.clipH
+	for _, e := range o.edges[o.rowsAt:] {
+		y0, y1 := e.y0, e.y1
 		if y0 > y1 {
 			y0, y1 = y1, y0
 		}
 		if y0 < 0 {
 			y0 = 0
 		}
-		if y1 > o.clipH {
-			y1 = o.clipH
+		if y1 > clipH {
+			y1 = clipH
 		}
 		if y1 > y0 {
-			o.rows += y1 - y0
+			rows += y1 - y0
 		}
-		o.cover(pts[i].x, pts[i].y)
 	}
+	o.rows += rows
+	o.rowsAt = len(o.edges)
 }
 
 // segment adds the rectangle a straight run of the stroke covers. A segment

@@ -196,7 +196,7 @@ func BenchmarkStrokeZigzag(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		rz.StrokeWith(p, style, 256, 4096)
 	}
-	b.ReportMetric(rz.so.rows, "rows/op")
+	b.ReportMetric(rz.so.swept(), "rows/op")
 }
 
 // A dashed path is flattened in full, so its dashes keep their phase; its work
