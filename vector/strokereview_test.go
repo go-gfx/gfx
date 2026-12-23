@@ -186,6 +186,24 @@ func fullHeightPlot(n int) *Path {
 	return p
 }
 
+// TestRowsCountedLazily pins the point of the lazy count: a stroke far from the
+// row limit never counts its rows while it is built, and the count asked for
+// afterwards is the exact one, counted once.
+func TestRowsCountedLazily(t *testing.T) {
+	var rz Rasterizer
+	rz.StrokeWith(fullHeightPlot(8), StrokeStyle{Width: 1, Join: BevelJoin}, 256, 4096)
+	if rz.so.rowsAt != 0 || rz.so.rows != 0 {
+		t.Fatalf("rows counted while building: %v rows over %d edges", rz.so.rows, rz.so.rowsAt)
+	}
+	n := len(rz.so.edges)
+	if got := rz.so.swept(); got < 7*4095 || got > float64(n)*4096 || rz.so.rowsAt != n {
+		t.Errorf("swept %v rows over %d of %d edges", got, rz.so.rowsAt, n)
+	}
+	if again := rz.so.swept(); again != rz.so.rows {
+		t.Errorf("second count %v, first %v", again, rz.so.rows)
+	}
+}
+
 // BenchmarkStrokeZigzag is the cost per counted row: it reports the rows the
 // stroke swept, so ns/row is the time budget the row limit stands for.
 func BenchmarkStrokeZigzag(b *testing.B) {
