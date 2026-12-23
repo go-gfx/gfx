@@ -204,6 +204,40 @@ func TestRowsCountedLazily(t *testing.T) {
 	}
 }
 
+// TestFullLazyGuardIsTight pins the coefficient of the lazy guard in full: an
+// edge not yet counted may add a whole surface height of rows, so full-height
+// edges must make full report true exactly when the exact count reaches the row
+// limit, and never false once it has. A guard that assumed less per edge would
+// answer false here and let the stroke run past the limit.
+func TestFullLazyGuardIsTight(t *testing.T) {
+	const H = 64
+	for _, split := range []int{0, 1, 3} { // edges counted before the test's own
+		for k := split + 1; k <= 24; k++ {
+			o := strokeOut{limit: 1 << 30, clipH: H, rowLimit: float64(k * H)}
+			o.reset(nil)
+			for i := 0; i < split; i++ {
+				o.edges = append(o.edges, edge{5, 0, 5, H})
+			}
+			if split > 0 {
+				o.catchUp()
+			}
+			for i := split; i < k-1; i++ {
+				o.edges = append(o.edges, edge{5, -H, 5, 2 * H}) // past both sides, H rows
+			}
+			if o.full() {
+				t.Fatalf("split %d, k %d: full with %d edges of %d", split, k, k-1, k)
+			}
+			o.edges = append(o.edges, edge{5, H, 5, 0}) // wound the other way
+			if !o.full() {
+				t.Fatalf("split %d, k %d: not full at %v rows of %v", split, k, o.swept(), o.rowLimit)
+			}
+			if o.rows != o.rowLimit {
+				t.Fatalf("split %d, k %d: counted %v rows, want %v", split, k, o.rows, o.rowLimit)
+			}
+		}
+	}
+}
+
 // BenchmarkStrokeZigzag is the cost per counted row: it reports the rows the
 // stroke swept, so ns/row is the time budget the row limit stands for.
 func BenchmarkStrokeZigzag(b *testing.B) {
