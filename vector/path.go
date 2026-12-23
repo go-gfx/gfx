@@ -253,9 +253,12 @@ type flatCull struct {
 	// are at most the budget plus chordCap, plus one for each curve and the
 	// separators the path itself holds. chords counts the free ones so far.
 	chordCap, chords int
-	// starved is set when a curve that shows was cut short by the budget, not by
-	// its flatness or the depth cap: what is drawn is coarser than asked, and a
-	// stroke says so with Truncated.
+	// starved is set when what is drawn is coarser than asked, or a dash phase is
+	// short: a curve that shows was cut short by the budget or the depth cap while
+	// not flat, or a counting pass ran out of lenLeft on a non-flat piece. A
+	// stroke says so with Truncated. It is not set for a culled chord that merely
+	// costs budget past the allowance: that chord is exact for what is drawn, and
+	// a visible piece the spent budget then cuts short flags itself.
 	starved bool
 }
 
@@ -265,14 +268,15 @@ type flatCull struct {
 const cullChordFactor = 4
 
 // chargeChord accounts for one culled chord: free while the allowance lasts,
-// after that a leaf of the budget, which is then cut short and says so.
+// after that a leaf of the budget. It does not flag starved itself: the chord
+// is right for a piece that misses the box, and any visible piece the spent
+// budget cuts short flags itself in flattenQuad and flattenCubic.
 func (c *flatCull) chargeChord(budget *int) {
 	if c.chordCap == 0 || c.chords < c.chordCap {
 		c.chords++
 		return
 	}
 	*budget--
-	c.starved = true
 }
 
 // A segOver says that segment i of a subpath (from pts[i] to pts[i+1]) stands
@@ -296,7 +300,8 @@ type segOver struct {
 // budget, 16 bytes each; edges are 32 bytes up to their budget and one piece
 // past it, and a dash piece 96. The counting passes of a dashed path have their
 // own allowance, [lenAllowance]; a curve past it is measured by its chord, which
-// shifts the dashes after it and is not flagged.
+// shifts the dashes after it, and is flagged (starved, so Truncated). With maxPts
+// zero the chord allowance is zero too: no cap.
 func (p *Path) flattenIn(tol float64, cull *flatCull, maxPts int) []subpath {
 	if !p.finite() {
 		return nil
@@ -411,21 +416,21 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 // pass spends c.lenLeft, which bounds its time (see [lenAllowance]).
 func (c *flatCull) keepQuad(n int, x0, y0, cx, cy, x1, y1, tol float64, depth int) {
 	l := 0.0
-	lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, &c.lenLeft, &l)
+	lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, &c.lenLeft, &l, &c.starved)
 	c.over = append(c.over, segOver{n - 1, l})
 }
 
 func (c *flatCull) keepCubic(n int, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int) {
 	l := 0.0
-	lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, &c.lenLeft, &l)
+	lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, &c.lenLeft, &l, &c.starved)
 	c.over = append(c.over, segOver{n - 1, l})
 }
 
 // lenAllowance is how many vertices the counting passes of one stroke's
 // flattening may spend in all, wherever the curves are: as many as a path may be
 // flattened into, so a hostile path costs them at most that much time. Past it a
-// curve off the box is measured by its chord, which only moves the dashes after
-// it.
+// curve off the box is measured by its chord, which moves the dashes after it,
+// and the stroke reports Truncated.
 const lenAllowance = flattenMaxPathPoints
 
 // misses3 and misses4 ask the cull's box; the cull is never nil where they are
@@ -483,8 +488,15 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 
 // lengthQuad adds to *acc the length of the polyline flattenQuad would make of
 // the same curve, spending *budget as it would, and stores nothing.
-func lengthQuad(x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int, acc *float64) {
+//
+// A piece the allowance stops short of flat (budget spent, depth left) is
+// measured by its chord, which is shorter than its arc: short is set, and the
+// caller flags it.
+func lengthQuad(x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int, acc *float64, short *bool) {
 	if depth <= 0 || *budget <= 1 || distToLine(cx, cy, x0, y0, x1, y1) <= tol {
+		if *budget <= 1 && depth > 0 && distToLine(cx, cy, x0, y0, x1, y1) > tol {
+			*short = true
+		}
 		*budget--
 		*acc += math.Hypot(x1-x0, y1-y0)
 		return
@@ -492,13 +504,16 @@ func lengthQuad(x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int, acc
 	x01, y01 := (x0+cx)/2, (y0+cy)/2
 	x12, y12 := (cx+x1)/2, (cy+y1)/2
 	xm, ym := (x01+x12)/2, (y01+y12)/2
-	lengthQuad(x0, y0, x01, y01, xm, ym, tol, depth-1, budget, acc)
-	lengthQuad(xm, ym, x12, y12, x1, y1, tol, depth-1, budget, acc)
+	lengthQuad(x0, y0, x01, y01, xm, ym, tol, depth-1, budget, acc, short)
+	lengthQuad(xm, ym, x12, y12, x1, y1, tol, depth-1, budget, acc, short)
 }
 
 // lengthCubic is [lengthQuad] for a cubic.
-func lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int, acc *float64) {
+func lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int, acc *float64, short *bool) {
 	if depth <= 0 || *budget <= 1 || (distToLine(c1x, c1y, x0, y0, x1, y1) <= tol && distToLine(c2x, c2y, x0, y0, x1, y1) <= tol) {
+		if *budget <= 1 && depth > 0 && (distToLine(c1x, c1y, x0, y0, x1, y1) > tol || distToLine(c2x, c2y, x0, y0, x1, y1) > tol) {
+			*short = true
+		}
 		*budget--
 		*acc += math.Hypot(x1-x0, y1-y0)
 		return
@@ -509,8 +524,8 @@ func lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, bud
 	x012, y012 := (x01+x12)/2, (y01+y12)/2
 	x123, y123 := (x12+x23)/2, (y12+y23)/2
 	xm, ym := (x012+x123)/2, (y012+y123)/2
-	lengthCubic(x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1, budget, acc)
-	lengthCubic(xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1, budget, acc)
+	lengthCubic(x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1, budget, acc, short)
+	lengthCubic(xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1, budget, acc, short)
 }
 
 // distToLine returns the perpendicular distance from (px, py) to the infinite

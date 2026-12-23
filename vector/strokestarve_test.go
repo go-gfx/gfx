@@ -86,7 +86,7 @@ func TestCulledCurveCostsItsCountingPassOnly(t *testing.T) {
 	spent := n - cull.lenLeft
 	ref := n
 	var l float64
-	lengthCubic(1e6, 1e6, 3e6, -3e6, 2e6, 3e6, 2e6, 2e6, flattenTol, flattenMaxDepth, &ref, &l)
+	lengthCubic(1e6, 1e6, 3e6, -3e6, 2e6, 3e6, 2e6, 2e6, flattenTol, flattenMaxDepth, &ref, &l, new(bool))
 	if want := n - ref; spent != want || spent <= 1 {
 		t.Errorf("counting allowance spent %d, a counting pass costs %d", spent, want)
 	}

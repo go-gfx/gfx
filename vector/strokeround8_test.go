@@ -53,7 +53,7 @@ func TestStrokeGapCurvesStarvingFlattenAreTruncated(t *testing.T) {
 	// The gap ends a quarter of a curve into the last of the 2001 identical ones.
 	arc := 0.0
 	lenBudget := 1 << 20
-	lengthCubic(2, 2, 44, 2, 44, 28, 2, 2, flattenTol, flattenMaxDepth, &lenBudget, &arc)
+	lengthCubic(2, 2, 44, 2, 44, 28, 2, 2, flattenTol, flattenMaxDepth, &lenBudget, &arc, new(bool))
 	L := 2000.25 * arc
 	p := (&Path{}).MoveTo(2, 2)
 	for i := 0; i < 2000; i++ {
