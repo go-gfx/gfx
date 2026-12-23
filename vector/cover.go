@@ -24,7 +24,8 @@ type edge struct{ x0, y0, x1, y1 float64 }
 // direction (+1 for a downward edge, -1 for an upward one).
 type crossing struct {
 	x   float64
-	dir int
+	dir int32
+	id  int32 // the edge that made it: what a sweep reorders its active list by
 }
 
 // satInt converts a float to an int, saturating at +-2^30 and mapping NaN to 0.
@@ -181,15 +182,58 @@ func (sc *sweep) crossings(edges []edge, sy float64) []crossing {
 		// half-open [ymin, ymax) convention that counts a vertex shared by two
 		// edges exactly once.
 		e := edges[i]
-		dir := 1
+		dir := int32(1)
 		if e.y0 > e.y1 {
 			dir = -1
 		}
 		t := (sy - e.y0) / (e.y1 - e.y0)
-		sc.xs = append(sc.xs, crossing{x: e.x0 + t*(e.x1-e.x0), dir: dir})
+		sc.xs = append(sc.xs, crossing{x: e.x0 + t*(e.x1-e.x0), dir: dir, id: i})
 	}
 	return sc.xs
 }
+
+// sortScan orders the crossings [sweep.crossings] returned, by ascending x. A
+// short list goes to [sortCrossings]. A long one is the same edges as the
+// sub-scanline before, a quarter of a pixel higher, so its order has hardly
+// changed: the active list is kept in the order the last sort left, the
+// crossings are built in it, and an insertion sort, which costs the list plus
+// its inversions, finishes the job. That the active edges stay nearly x-sorted
+// from one scanline to the next is what Skia's SkScan_Path.cpp walk_edges relies
+// on, rippling an edge back when its x passes its neighbour's. Past
+// scanSortSlack places a crossing, on average, the list is not near sorted (the
+// first scanline, or an edge set that swaps wholesale), and the long sort takes
+// over. The order of ties differs from sortCrossings's, which bounds only a
+// zero-width span, so the coverage is the same. The active list is rewritten in
+// the sorted order.
+func (sc *sweep) sortScan(xs []crossing) {
+	if insertionFits(len(xs)) {
+		sortCrossings(xs)
+		return
+	}
+	limit := scanSortSlack * len(xs)
+	moves := 0
+	for i := 1; i < len(xs); i++ {
+		c := xs[i]
+		j := i - 1
+		for j >= 0 && xs[j].x > c.x {
+			xs[j+1] = xs[j]
+			j--
+		}
+		moves += i - 1 - j
+		xs[j+1] = c
+		if moves > limit {
+			sortLongFn(xs, cmpCrossing)
+			break
+		}
+	}
+	for k := range xs {
+		sc.active[k] = xs[k].id
+	}
+}
+
+// scanSortSlack is how many places, on average, a crossing may move in the
+// insertion sort of [sweep.sortScan] before the long sort is used instead.
+const scanSortSlack = 4
 
 // coverInto accumulates per-pixel coverage (0..1) of the region enclosed by
 // edges under rule INTO cov (row-major w*h, caller-zeroed) over the integer box
@@ -216,10 +260,10 @@ func coverInto(cov []float64, edges []edge, rule FillRule, ox, oy, w, h, ss int,
 			if len(xs) < 2 {
 				continue
 			}
-			sortCrossings(xs)
+			sc.sortScan(xs)
 			wind := 0
 			for i := 0; i < len(xs)-1; i++ {
-				wind += xs[i].dir
+				wind += int(xs[i].dir)
 				if insideRule(wind, rule) {
 					addSpan(row, xs[i].x, xs[i+1].x, oxf, w, inv)
 				}

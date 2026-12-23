@@ -26,7 +26,7 @@ func TestSortCrossingsLongMatchesInsertion(t *testing.T) {
 	for _, n := range []int{0, 1, 2, 24, 25, 100, 5000} {
 		xs := make([]crossing, n)
 		for i := range xs {
-			xs[i] = crossing{x: float64(rng.Intn(50)), dir: 1 - 2*rng.Intn(2)}
+			xs[i] = crossing{x: float64(rng.Intn(50)), dir: int32(1 - 2*rng.Intn(2))}
 		}
 		want := append([]crossing(nil), xs...)
 		for i := 1; i < len(want); i++ {
