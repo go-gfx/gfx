@@ -61,7 +61,7 @@ func FuzzRasterBounded(f *testing.F) {
 	f.Add(farOffCubicSeed)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if v := rasterBoundedViolation(data, func(n int) int { return n }); v != "" {
-			t.Fatal(v)
+			t.Fatalf("%s (input %x)", v, data)
 		}
 	})
 }
@@ -102,13 +102,16 @@ func TestFarOffCubicSeedWorkCounted(t *testing.T) {
 // the self-test that proves the oracle can fail.
 func rasterBoundedViolation(data []byte, grant func(int) int) string {
 	// The surface is part of the input: the last byte picks a height from 32 to
-	// 4096 rows, so that the row bound (2^25) is within the reach of an input
-	// and not only of a surface too short to ever hold that many rows. The
-	// seeds, which end on other bytes, keep their meaning: the edge budget is a
-	// function of the surface.
+	// 256 rows, so that the edge budget, a function of the surface, varies.
+	// Taller surfaces are left out on purpose: at 4096 rows an input reaches
+	// the row cap (2^25), and the cap is a documented time budget of about 4 s
+	// idle on this machine and 12 s under the load of 8 fuzz workers (a 48x4096
+	// stroke of width 1.2e10 with a 0.0625 dash, found by the fuzzer), which no
+	// fixed wall-clock ceiling can judge. The cap is held by
+	// TestStrokeRowLimitIsReachedAndHeld, which counts rows and not seconds.
 	h := 32
 	if len(data) > 0 {
-		h = 32 << (data[len(data)-1] % 8)
+		h = 32 << (data[len(data)-1] % 4)
 	}
 	p, style := decodeFuzzStroke(data)
 	return boundedViolation(p, style, 48, h, grant, maxStrokeRows)
