@@ -243,6 +243,10 @@ type flatCull struct {
 	box   dashBox
 	exact bool
 	over  []segOver // chords of the curve in progress whose length is not their own
+	// sub is the subpath the curve in progress is flattened into, whose over holds
+	// the chords of the curves before it: a chord that follows one of them is
+	// folded into it (see [flatCull.fold]).
+	sub *subpath
 	// lenLeft is how many vertices all the counting passes of one flattening may
 	// still spend: a budget of their own, so measuring what is off the box never
 	// takes from the budget that flattens what is on it.
@@ -297,6 +301,9 @@ func (p *Path) flattenIn(tol float64, cull *flatCull, maxPts int) []subpath {
 			cx, cy = s.x, s.y
 		case opQuad:
 			ensure()
+			if cull != nil {
+				cull.sub = cur
+			}
 			budget := min(flattenMaxCurvePoints, pathLeft)
 			was := budget
 			cur.pts = flattenQuad(cur.pts, cx, cy, s.cx1, s.cy1, s.x, s.y, tol, flattenMaxDepth, &budget, cull)
@@ -305,6 +312,9 @@ func (p *Path) flattenIn(tol float64, cull *flatCull, maxPts int) []subpath {
 			cx, cy = s.x, s.y
 		case opCubic:
 			ensure()
+			if cull != nil {
+				cull.sub = cur
+			}
 			budget := min(flattenMaxCurvePoints, pathLeft)
 			was := budget
 			cur.pts = flattenCubic(cur.pts, cx, cy, s.cx1, s.cy1, s.cx2, s.cy2, s.x, s.y, tol, flattenMaxDepth, &budget, cull)
@@ -335,7 +345,9 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 		return append(out, point{x1, y1})
 	}
 	if cull != nil && cull.exact && cull.misses3(x0, y0, cx, cy, x1, y1) {
-		cull.keepQuad(len(out)-1, x0, y0, cx, cy, x1, y1, tol, depth)
+		if folded, ok := cull.keepQuad(out, x0, y0, cx, cy, x1, y1, tol, depth); ok {
+			return folded
+		}
 	}
 	if cull != nil && cull.misses3(x0, y0, cx, cy, x1, y1) {
 		*budget--
@@ -356,16 +368,48 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 // chord 1 from the other, and a path of curves off the surface cannot leave the
 // ones on it to be drawn as chords. Time is bounded all the same, by lenLeft
 // (see [lenAllowance]).
-func (c *flatCull) keepQuad(seg int, x0, y0, cx, cy, x1, y1, tol float64, depth int) {
+//
+// A chord that follows another one is folded into it (see [flatCull.fold]), the
+// vertex between them left out, so a run of curves off the surface, however
+// long, costs the vertices that show nothing, and a path of them cannot starve
+// the curves that do show. keepQuad and keepCubic return the folded vertices
+// and true when they have folded the chord; false has them recorded, to be cut
+// by the caller.
+func (c *flatCull) keepQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int) ([]point, bool) {
 	l := 0.0
 	lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, &c.lenLeft, &l)
-	c.over = append(c.over, segOver{seg, l})
+	return c.fold(out, x1, y1, l)
 }
 
-func (c *flatCull) keepCubic(seg int, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int) {
+func (c *flatCull) keepCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int) ([]point, bool) {
 	l := 0.0
 	lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, &c.lenLeft, &l)
-	c.over = append(c.over, segOver{seg, l})
+	return c.fold(out, x1, y1, l)
+}
+
+// fold makes a chord of length l that ends at (x1, y1) part of the one before
+// it, when the last segment of out is a chord standing for an arc: the two are
+// one segment from the start of the first to (x1, y1) whose length is the sum.
+// The dash pattern only reads the length of such a segment, and the box is
+// missed by each chord's piece, so no line is drawn there either way; the
+// vertex between them is left out. Otherwise it records the chord, for the
+// caller to cut at the segment out ends in, and reports false.
+func (c *flatCull) fold(out []point, x1, y1, l float64) ([]point, bool) {
+	n := len(out)
+	var last *segOver
+	switch {
+	case len(c.over) > 0:
+		last = &c.over[len(c.over)-1]
+	case c.sub != nil && len(c.sub.over) > 0:
+		last = &c.sub.over[len(c.sub.over)-1]
+	}
+	if last != nil && n >= 2 && last.i == n-2 {
+		last.l += l
+		out[n-1] = point{x1, y1}
+		return out, true
+	}
+	c.over = append(c.over, segOver{n - 1, l})
+	return out, false
 }
 
 // lenAllowance is how many vertices the counting passes of one stroke's
@@ -408,7 +452,9 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 		return append(out, point{x1, y1})
 	}
 	if cull != nil && cull.exact && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
-		cull.keepCubic(len(out)-1, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth)
+		if folded, ok := cull.keepCubic(out, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth); ok {
+			return folded
+		}
 	}
 	if cull != nil && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
 		*budget--
