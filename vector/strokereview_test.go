@@ -75,15 +75,12 @@ func TestStrokeCullKeepsDashPhase(t *testing.T) {
 		// a quarter turn is an exact number of steps: a rounding error of
 		// 1e-13 in the dash end (the culled and full flattenings sum their
 		// lengths in a different order) tips int() to one flat more or less.
-		// Both polygons stay within discTolerance of the circle, so the
-		// coverage may differ by that much and no more: two outlines that
-		// both lie within tol inside the rim are at most tol apart, and a
-		// pixel crossed on its diagonal turns that gap into at most
-		// tol*sqrt2 (0.014) of coverage in theory. The bound is not
-		// tightened because it is the contract of discTolerance, the
-		// measured difference on these paths is 0.002, and the test fails
-		// at 0.01 only if the arcs differ by more than one flat.
-		sameStroke(t, c.name+"-round", c.p, style, W, H, discTolerance)
+		// Both polygons stay within discTolerance of the circle, but
+		// coverage is sampled on 4 sub-scanlines (cover.go:14), so a rim
+		// move of 0.01 px can swing a pixel by far more than tol*sqrt2.
+		// The bound is the measured one, roundCapCoverBound, found by
+		// TestStrokeRoundCapPhaseRandom over random strokes.
+		sameStroke(t, c.name+"-round", c.p, style, W, H, roundCapCoverBound)
 	}
 }
 

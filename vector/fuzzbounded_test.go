@@ -101,9 +101,24 @@ func TestFarOffCubicSeedWorkCounted(t *testing.T) {
 // rasteriser is really given: the identity in the fuzz target, a loosening in
 // the self-test that proves the oracle can fail.
 func rasterBoundedViolation(data []byte, grant func(int) int) string {
+	// The surface is part of the input: the last byte picks a height from 32 to
+	// 4096 rows, so that the row bound (2^25) is within the reach of an input
+	// and not only of a surface too short to ever hold that many rows. The
+	// seeds, which end on other bytes, keep their meaning: the edge budget is a
+	// function of the surface.
+	h := 32
+	if len(data) > 0 {
+		h = 32 << (data[len(data)-1] % 8)
+	}
+	p, style := decodeFuzzStroke(data)
+	return boundedViolation(p, style, 48, h, grant, maxStrokeRows)
+}
+
+// boundedViolation draws p stroked on a w x h surface and returns the first
+// bound it broke, or "". rowBound is the most rows the stroke may sweep (the
+// oracle's own, apart from the rasteriser's) before the pieces one past it.
+func boundedViolation(p *Path, style StrokeStyle, W, H int, grant func(int) int, rowBound float64) string {
 	{
-		const W, H = 48, 32
-		p, style := decodeFuzzStroke(data)
 		var rz Rasterizer
 		budget := strokeBound(W, H)
 		rz.SetEdgeBudget(grant(budget))
@@ -120,8 +135,8 @@ func rasterBoundedViolation(data []byte, grant func(int) int) string {
 		if n := rz.EdgeCount(); n > budget+maxPieceEdges {
 			return fmt.Sprintf("stroke built %d edges, bound %d", n, budget+maxPieceEdges)
 		}
-		if !(rz.so.rows <= maxStrokeRows+maxPieceEdges*H) { // false for NaN too
-			return fmt.Sprintf("stroke swept %v rows, bound %v", rz.so.rows, float64(maxStrokeRows))
+		if !(rz.so.rows <= rowBound+maxPieceEdges*float64(H)) { // false for NaN too
+			return fmt.Sprintf("stroke swept %v rows, bound %v", rz.so.rows, rowBound)
 		}
 		for _, rule := range []FillRule{NonZero, EvenOdd} {
 			cov, _, _, w, h, ok = rz.Fill(p, rule, W, H)
@@ -186,11 +201,61 @@ func TestRasterBoundedOracleFailsWithoutBudget(t *testing.T) {
 		0, 7, 7, // MoveTo 0,0
 		1, 8, 0x3E, 0x80, 7, // LineTo (1000, 0)
 	}
-	if v := rasterBoundedViolation(data, func(n int) int { return n }); v != "" {
+	p, style := decodeFuzzStroke(data)
+	if v := boundedViolation(p, style, 48, 32, func(n int) int { return n }, maxStrokeRows); v != "" {
 		t.Fatalf("budget as granted still violated: %s", v)
 	}
-	if v := rasterBoundedViolation(data, func(int) int { return 1 << 30 }); v == "" {
+	if v := boundedViolation(p, style, 48, 32, func(int) int { return 1 << 30 }, maxStrokeRows); v == "" {
 		t.Fatal("oracle did not fail with the edge budget disabled")
+	}
+}
+
+// swingPath is a line that swings the whole height of a w x h surface n times.
+func swingPath(n, w, h int) *Path {
+	p := (&Path{}).MoveTo(0, 0)
+	for i := 0; i < n; i++ {
+		if i%2 == 0 {
+			p.LineTo(float64(w), float64(h))
+		} else {
+			p.LineTo(0, 0)
+		}
+	}
+	return p
+}
+
+// The row bound of the oracle can fire: a stroke that sweeps more rows than the
+// bound it is given is reported, and one within it is not.
+func TestRasterBoundedOracleRowBoundFires(t *testing.T) {
+	const W, H = 48, 32
+	// 2000 swings sweep 64k rows, more than the 1000 plus the slack of one piece
+	// (maxPieceEdges*H, 35k) the oracle allows.
+	p := swingPath(2000, W, H)
+	style := StrokeStyle{Width: 1}
+	id := func(n int) int { return n }
+	if v := boundedViolation(p, style, W, H, id, maxStrokeRows); v != "" {
+		t.Fatalf("within the bound: %s", v)
+	}
+	if v := boundedViolation(p, style, W, H, id, 1000); v == "" {
+		t.Fatal("oracle did not report 64 full-height swings against a bound of 1000 rows")
+	}
+}
+
+// A stroke that would sweep more than 2^25 rows is cut at that count: it is
+// marked truncated, and overshoots by at most one piece. This is the real limit,
+// reached, so the oracle's bound (checked against it above) is not vacuous.
+func TestStrokeRowLimitIsReachedAndHeld(t *testing.T) {
+	if raceEnabled || testing.Short() {
+		t.Skip("some 2^25 rows of sweep: seconds, minutes under the race detector")
+	}
+	const W, H = 48, 4096
+	var rz Rasterizer
+	rz.SetEdgeBudget(strokeBound(W, H))
+	rz.StrokeWith(swingPath(12000, W, H), StrokeStyle{Width: 1}, W, H)
+	if !rz.Truncated() {
+		t.Errorf("a stroke of 12000 full-height swings was not truncated")
+	}
+	if rz.so.rows < maxStrokeRows || rz.so.rows > maxStrokeRows+maxPieceEdges*H {
+		t.Errorf("swept %v rows, want from %d to %d", rz.so.rows, maxStrokeRows, maxStrokeRows+maxPieceEdges*H)
 	}
 }
 

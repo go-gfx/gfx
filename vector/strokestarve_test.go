@@ -1,6 +1,8 @@
 package vector
 
 import (
+	"math"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -69,9 +71,8 @@ func TestStrokeDashedOffscreenCurvesDoNotStarveVisibleOnes(t *testing.T) {
 	}
 }
 
-// A culled curve is charged n to the counting allowance and one vertex (its
-// chord) to the flattening budget, never n+1 to either: the counting pass does
-// not touch the flattening budget, and the chord is the only thing that does.
+// A culled curve is charged its counting pass to the counting allowance and
+// nothing to the flattening budget: the budget is for what shows.
 func TestCulledCurveCostsItsCountingPassOnly(t *testing.T) {
 	box := dashBox{0, 0, 64, 64}
 	const n = 1 << 14
@@ -79,8 +80,8 @@ func TestCulledCurveCostsItsCountingPassOnly(t *testing.T) {
 	budget := 1000
 	// Whole curve far off the box: one chord, however many pieces measuring it takes.
 	flattenCubic(nil, 1e6, 1e6, 3e6, -3e6, 2e6, 3e6, 2e6, 2e6, flattenTol, flattenMaxDepth, &budget, cull)
-	if budget != 999 {
-		t.Errorf("flattening budget %d after one culled curve, want 999", budget)
+	if budget != 1000 {
+		t.Errorf("flattening budget %d after one culled curve, want 1000", budget)
 	}
 	spent := n - cull.lenLeft
 	ref := n
@@ -109,12 +110,67 @@ func TestDashGateCountsEdgesNotToggles(t *testing.T) {
 	}
 }
 
-// A round cap at the end of a short dash is a quarter turn cut into a whole
-// number of steps, so a rounding error of 1e-14 in where the dash ends can tip
-// it one flat either way. That moves the coverage by no more than the tolerance
-// of the disc itself, and this asserts the bound.
-func TestStrokeRoundCapPhaseWithinDiscTolerance(t *testing.T) {
+// roundCapCoverBound is the most a pixel's coverage may differ between a dashed
+// round-capped stroke whose curves are culled and the stroke of the same path
+// flattened in full. A round cap is a quarter turn cut into a whole number of
+// steps, so a rounding error of 1e-13 in where a dash ends (the two
+// flattenings add the lengths in a different order) can tip it one flat either
+// way. The rim moves by at most discTolerance (0.01), but coverage is sampled on
+// 4 sub-scanlines (cover.go), so a rim that moves 0.01 px can flip a sample
+// row's span by far more than 0.01 of a pixel: the difference is quantised, not
+// proportional. Measured: 0.0130 over the 200 seeded strokes below, and 0.0305
+// (culled against full flattening) and 0.0433 (against the unmodified main)
+// over 60 other random strokes in review. 0.05 is set above the largest of them.
+const roundCapCoverBound = 0.05
+
+// TestStrokeRoundCapPhaseRandom measures that difference over 200 seeded random
+// dashed round-capped strokes of ordinary size (curves that stay within a few
+// hundred pixels of a 64x48 surface, so the cull and the full flattening both
+// do real work), and holds it under [roundCapCoverBound].
+func TestStrokeRoundCapPhaseRandom(t *testing.T) {
+	const W, H = 64, 48
+	rng := rand.New(rand.NewPCG(7, 11))
+	coord := func(span float64) float64 { return (rng.Float64()*2 - 0.5) * span }
+	worst := 0.0
+	for i := 0; i < 200; i++ {
+		p := (&Path{}).MoveTo(coord(W), coord(H))
+		for k := 1 + rng.IntN(3); k > 0; k-- {
+			if rng.IntN(2) == 0 {
+				p.CubicTo(coord(600), coord(600), coord(600), coord(600), coord(W), coord(H))
+			} else {
+				p.QuadTo(coord(600), coord(600), coord(W), coord(H))
+			}
+		}
+		var dash []float64
+		for n := 1 + rng.IntN(4); n > 0; n-- {
+			dash = append(dash, 0.5+rng.Float64()*9)
+		}
+		style := StrokeStyle{Width: 1 + rng.Float64()*5, Dash: dash, DashPhase: rng.Float64() * 10, Cap: RoundCap, Join: RoundJoin}
+		var a, b Rasterizer
+		a.edgeBudget, b.edgeBudget = 1<<20, 1<<20
+		got, gx, gy, gw, gh, ok := a.StrokeWith(p, style, W, H)
+		want, wx, wy, ww, wh, ok2 := b.StrokeWith(flatCopy(p), style, W, H)
+		if ok != ok2 {
+			t.Fatalf("stroke %d: ok %v, in full %v", i, ok, ok2)
+		}
+		if !ok {
+			continue
+		}
+		for y := 0; y < H; y++ {
+			for x := 0; x < W; x++ {
+				d := math.Abs(coverAt(got, gx, gy, gw, gh, x, y) - coverAt(want, wx, wy, ww, wh, x, y))
+				worst = max(worst, d)
+				if d > roundCapCoverBound {
+					t.Fatalf("stroke %d: pixel %d,%d differs by %v (bound %v)", i, x, y, d, roundCapCoverBound)
+				}
+			}
+		}
+	}
+	t.Logf("largest coverage difference over 200 random strokes: %.4f (bound %v)", worst, roundCapCoverBound)
+}
+
+func TestStrokeRoundCapPhaseWithinMeasuredBound(t *testing.T) {
 	p := (&Path{}).MoveTo(10, 20).CubicTo(-4000, 3000, -4000, -3000, 10, 30).LineTo(60, 30)
 	style := StrokeStyle{Width: 3, Dash: []float64{7, 3, 1}, DashPhase: 5.5, Cap: RoundCap, Join: RoundJoin}
-	sameStroke(t, "7-3-1", p, style, 64, 48, discTolerance)
+	sameStroke(t, "7-3-1", p, style, 64, 48, roundCapCoverBound)
 }
