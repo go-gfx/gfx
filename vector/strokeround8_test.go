@@ -22,7 +22,10 @@ func TestFlattenInStoredVerticesAreBounded(t *testing.T) {
 			for i := 0; i < n; i++ {
 				p.MoveTo(32-L, 32+L)
 				if cubic {
-					p.CubicTo(32-L/3, 32-L, 32+L/3, 32-L, 32+L, 32+L)
+					// Symmetric, so its t=1/2 point is (32, 32), inside the box:
+					// y(1/2) = (2(32+L) + 6cy)/8 = 32 for cy = 32-L/3. The curve
+					// reaches the box, and has culled siblings down to it.
+					p.CubicTo(32-L/3, 32-L/3, 32+L/3, 32-L/3, 32+L, 32+L)
 				} else {
 					p.QuadTo(32, 32-L, 32+L, 32+L)
 				}
@@ -36,7 +39,7 @@ func TestFlattenInStoredVerticesAreBounded(t *testing.T) {
 			if bound := 5*maxPts + 4*n; total > bound {
 				t.Errorf("cubic=%v exact=%v: %d vertices stored, more than the bound %d", cubic, exact, total, bound)
 			}
-			if !cubic && !cull.starved {
+			if !cull.starved {
 				t.Errorf("cubic=%v exact=%v: curves were cut short by the budget and it is not said", cubic, exact)
 			}
 		}

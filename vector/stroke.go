@@ -149,9 +149,11 @@ const maxStrokeRows = 1 << 25
 // DefaultStrokeEdgeBudget is how many edges one stroke may build unless
 // [Rasterizer.SetEdgeBudget] says otherwise: 2^20 edges, 32 MiB of edges, and
 // with the flattening, the dash runs and the sweep's own tables a measured peak
-// live heap of 99.6 MiB (the bytes allocated over the stroke are churn that
-// grows with the input: 363 MiB in one measured case, 410 MiB at 400000 far-off
-// cubics, and not a ceiling). A round cap
+// heap of 205 MiB above the path's own (400000 quads whose apex shows on a
+// 4096x4096 surface, their arms 1e15 off it: the flattening holds 7.57 million
+// vertices, 115 MiB of capacity, sampled with the collector at 5%; the bytes
+// allocated over a stroke are churn that grows with the input, and not a
+// ceiling). A round cap
 // or join is hundreds of edges and a dashed line is as many pieces as it
 // likes, so the count of pieces alone does not bound the work; this does.
 // Pieces are all-or-nothing, so a stroke can pass it by at most [maxPieceEdges].

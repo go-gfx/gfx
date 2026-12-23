@@ -374,7 +374,9 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 		return append(out, point{x1, y1})
 	}
 	if depth <= 0 || *budget <= 1 || distToLine(cx, cy, x0, y0, x1, y1) <= tol {
-		if *budget <= 1 && cull != nil && depth > 0 && distToLine(cx, cy, x0, y0, x1, y1) > tol {
+		// Not flat, and stopped by the depth or the budget: a visible piece
+		// drawn coarser than asked.
+		if cull != nil && distToLine(cx, cy, x0, y0, x1, y1) > tol {
 			cull.starved = true
 		}
 		*budget--
@@ -391,14 +393,18 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 // A piece that misses the box is one chord and costs the flattening budget
 // nothing, flat or not, dashed or not: the budget is for what shows, and a path
 // of curves off the surface, however many, cannot leave the ones on it to be
-// drawn as chords. It is tested before the piece's flatness, for a flat piece
-// off the surface is no cheaper to the curves that show. What it costs is the
-// vertex of its chord, which is less than the segment of the path that
-// describes it. A culled piece is never subdivided, and only a piece that
-// reaches the box is, up to the budget. A curve has at most flattenMaxDepth
-// culled pieces for each piece it flattens, so the free chords have an allowance
-// of their own, flatCull.chordCap: past it a culled chord is a leaf of the
-// budget, and the stroke reports Truncated.
+// drawn as chords, up to the allowance below. It is tested before the piece's
+// flatness, for a flat piece off the surface is no cheaper to the curves that
+// show. What it costs is the vertex of its chord. A culled piece is never
+// subdivided, and only a piece that reaches the box is, up to the budget. A
+// curve has at most flattenMaxDepth culled pieces for each piece it flattens, so
+// the free chords have an allowance of their own, flatCull.chordCap, four times
+// the path's vertex allowance: past it a culled chord is a leaf of the budget
+// (the top-level chords of curves off the surface included), so a path of
+// enough such curves does take budget from the curves that show after them. A
+// curve that shows and is flattened coarser than asked for that reason, or
+// because it is cut by the depth, sets flatCull.starved, and the stroke
+// reports Truncated: the loss is flagged, never silent.
 //
 // keepQuad and keepCubic record, for an exact cull, the true length of the arc
 // a chord stands for; n is len(out) before the chord is appended. The counting
@@ -458,7 +464,7 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 		return append(out, point{x1, y1})
 	}
 	if depth <= 0 || *budget <= 1 || (distToLine(c1x, c1y, x0, y0, x1, y1) <= tol && distToLine(c2x, c2y, x0, y0, x1, y1) <= tol) {
-		if *budget <= 1 && cull != nil && depth > 0 && (distToLine(c1x, c1y, x0, y0, x1, y1) > tol || distToLine(c2x, c2y, x0, y0, x1, y1) > tol) {
+		if cull != nil && (distToLine(c1x, c1y, x0, y0, x1, y1) > tol || distToLine(c2x, c2y, x0, y0, x1, y1) > tol) {
 			cull.starved = true
 		}
 		*budget--
