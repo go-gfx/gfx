@@ -20,7 +20,7 @@ func TestStrokeLinesHonoursGateWithinOnePiece(t *testing.T) {
 	calls := 0
 	gate := func(made int) bool { calls++; return made >= stopAt }
 	var ds dashScratch
-	lines, aborted := ds.strokeLines(p, style, dashBox{-20, -20, 120, 120}, gate)
+	lines, aborted := ds.strokeLines(p, style, dashBox{-20, -20, 120, 120}, flattenMaxPathPoints, gate)
 	if !aborted {
 		t.Fatal("not aborted")
 	}
@@ -31,7 +31,7 @@ func TestStrokeLinesHonoursGateWithinOnePiece(t *testing.T) {
 		t.Fatalf("%d pieces kept past a stop at %d", len(lines), stopAt)
 	}
 	// Without a gate the same line is cut up to the ceiling.
-	lines, aborted = ds.strokeLines(p, style, dashBox{-20, -20, 120, 120}, nil)
+	lines, aborted = ds.strokeLines(p, style, dashBox{-20, -20, 120, 120}, flattenMaxPathPoints, nil)
 	if aborted || len(lines) < 1000 {
 		t.Fatalf("ungated: aborted=%v pieces=%d", aborted, len(lines))
 	}

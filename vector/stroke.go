@@ -1,6 +1,20 @@
 package vector
 
-import "math"
+import (
+	"math"
+	"slices"
+)
+
+// room makes s able to take one more element without append's growth, which
+// past a few hundred elements is 1.25 times: a slice grown to n that way has
+// allocated about 5n in all, and each array a dash run was cut in stays alive
+// until the stroke ends. Doubling allocates 2n and keeps no more than that.
+func room[S ~[]E, E any](s S) S {
+	if len(s) == cap(s) {
+		return slices.Grow(s, max(len(s), 64))
+	}
+	return s
+}
 
 // A LineCap says how the open end of a stroke is finished.
 type LineCap int
@@ -97,6 +111,7 @@ func (rz *Rasterizer) StrokeWith(pth *Path, style StrokeStyle, clampW, clampH in
 type polyline struct {
 	pts    []point
 	closed bool
+	over   []segOver // segments that stand for a longer arc; see [flatCull]
 }
 
 // A strokeOut collects what a stroke is made of: the edges of every piece, and
@@ -106,12 +121,40 @@ type polyline struct {
 type strokeOut struct {
 	edges                  []edge
 	minX, minY, maxX, maxY float64
-	limit                  int  // edges past which no further piece is begun
-	truncated              bool // a piece was refused for want of budget
+	limit                  int     // edges past which no further piece is begun
+	truncated              bool    // a piece was refused for want of budget
+	rows                   float64 // scanlines the first rowsAt edges cross, on the surface
+	rowsAt                 int     // how many edges rows has counted
+	clipH                  float64 // the surface's height, in rows
+	rowLimit               float64 // rows past which no further piece is begun
 }
 
+// maxStrokeRows is how many (edge, scanline) crossings one stroke may ask of
+// the sweep: its cost is that count (times a log), whatever the number of edges,
+// and an edge as long as the surface is tall costs a row per scanline. The limit
+// is a time budget, calibrated on a Ryzen 9 7950X at about 127 ns a counted row
+// (BenchmarkStrokeZigzag: 8.66e6 rows in 1.10 s), so 2^25 rows. That figure is
+// not a ceiling: a row costs more the more edges are active on it (the sweep
+// sorts them per sub-scanline), and measured worst cases at the cap are 6.5 s
+// (194 ns a row, the zigzag shape), 10.7 s to 17.3 s (300k one-segment
+// full-height subpaths, 4096x4096 and 4032x64) and about 9 s (one cubic of width
+// 1e17 with round joins on a 1x512 surface; 12 s on 386). Merge base: 8.2 s and
+// 107 s on the 1x512 and 1x2000 surfaces. Charging rows by the active edges
+// they cross is left to a follow-up, together with the coverage pass of fills.
+// The cap does not depend on the surface: the
+// edge budget already grows with the surface. A plot of several thousand
+// full-height samples on a 4096 page is a few 1e7 rows at the most and fits; a
+// stroke past it is refused further pieces like one past its edge budget.
+const maxStrokeRows = 1 << 25
+
 // DefaultStrokeEdgeBudget is how many edges one stroke may build unless
-// [Rasterizer.SetEdgeBudget] says otherwise: 2^20 edges, 32 MiB. A round cap
+// [Rasterizer.SetEdgeBudget] says otherwise: 2^20 edges, 32 MiB of edges, and
+// with the flattening, the dash runs and the sweep's own tables a measured peak
+// heap of 205 MiB above the path's own (400000 quads whose apex shows on a
+// 4096x4096 surface, their arms 1e15 off it: the flattening holds 7.57 million
+// vertices, 115 MiB of capacity, sampled with the collector at 5%; the bytes
+// allocated over a stroke are churn that grows with the input, and not a
+// ceiling). A round cap
 // or join is hundreds of edges and a dashed line is as many pieces as it
 // likes, so the count of pieces alone does not bound the work; this does.
 // Pieces are all-or-nothing, so a stroke can pass it by at most [maxPieceEdges].
@@ -141,11 +184,23 @@ const maxPieceEdges = 1100
 const pollEvery = 64
 
 // full reports whether the edge budget is spent.
-func (o *strokeOut) full() bool { return len(o.edges) >= o.limit }
+func (o *strokeOut) full() bool {
+	if len(o.edges) >= o.limit {
+		return true
+	}
+	// Each uncounted edge adds at most clipH rows: when even that cannot reach
+	// the limit, the exact count is not needed yet.
+	if float64(len(o.edges)-o.rowsAt)*o.clipH+o.rows < o.rowLimit {
+		return false
+	}
+	o.catchUp()
+	return o.rows >= o.rowLimit
+}
 
 // reset empties the accumulator, keeping whatever room the last stroke needed.
 func (o *strokeOut) reset(edges []edge) {
 	o.edges = edges[:0]
+	o.rows, o.rowsAt = 0, 0
 	o.minX, o.minY = math.Inf(1), math.Inf(1)
 	o.maxX, o.maxY = math.Inf(-1), math.Inf(-1)
 }
@@ -165,11 +220,44 @@ func (o *strokeOut) poly(pts []point) {
 			pts[i], pts[j] = pts[j], pts[i]
 		}
 	}
+	if len(o.edges)+len(pts) > cap(o.edges) {
+		o.edges = slices.Grow(o.edges, max(len(o.edges), len(pts), 64))
+	}
 	for i := range pts {
 		j := (i + 1) % len(pts)
 		o.edges = append(o.edges, edge{pts[i].x, pts[i].y, pts[j].x, pts[j].y})
 		o.cover(pts[i].x, pts[i].y)
 	}
+}
+
+// swept is the exact count of rows the stroke's edges cross.
+func (o *strokeOut) swept() float64 {
+	o.catchUp()
+	return o.rows
+}
+
+// catchUp counts the rows of the edges built since the last count: the work
+// is kept off the per-edge path and done only when the limit could be near.
+// Plain comparisons, not min and max, which handle NaN; a NaN end adds nothing.
+func (o *strokeOut) catchUp() {
+	rows, clipH := 0.0, o.clipH
+	for _, e := range o.edges[o.rowsAt:] {
+		y0, y1 := e.y0, e.y1
+		if y0 > y1 {
+			y0, y1 = y1, y0
+		}
+		if y0 < 0 {
+			y0 = 0
+		}
+		if y1 > clipH {
+			y1 = clipH
+		}
+		if y1 > y0 {
+			rows += y1 - y0
+		}
+	}
+	o.rows += rows
+	o.rowsAt = len(o.edges)
 }
 
 // segment adds the rectangle a straight run of the stroke covers. A segment
@@ -188,12 +276,42 @@ func (o *strokeOut) segment(a, b point, hw float64) {
 	})
 }
 
+// maxReach caps how far past the surface the stroke box reaches. It is far
+// beyond any width a path can carry (maxCoord), so it only keeps a miter limit
+// of 1e300 from making the box infinite; it must not be near a width a drawing
+// can ask for, or the box stops holding what the stroke can show.
+const maxReach = 1e30
+
+// strokeCullBox is the part of the plane a stroke can show in: the surface, widened
+// by the farthest a join or cap reaches past its vertex: the miter limit times
+// the half width for a miter join, and under twice the half width for a round
+// or bevel join and either cap (a square cap reaches 1.42 of it). Only a miter
+// join takes the limit into account, so a huge MiterLimit costs a bevel or round
+// stroke no reach. A cull or a dash cut inside the box loses nothing.
+func strokeCullBox(style StrokeStyle, w, h int) dashBox {
+	f := 1.0
+	if style.Join == MiterJoin {
+		ml := style.MiterLimit
+		if ml <= 0 {
+			ml = defaultMiterLimit
+		}
+		f = math.Max(ml, 1)
+	}
+	m := math.Min(style.Width/2*(f+1)+1, maxReach)
+	return dashBox{-m, -m, float64(w) + m, float64(h) + m}
+}
+
 // strokeEdges works out every piece a stroke is made of, over the rasteriser's
 // own scratch so a stream of strokes allocates nothing.
 func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH int) *strokeOut {
 	hw := style.Width / 2
 	o := &rz.so
 	o.reset(o.edges)
+	o.clipH = float64(clampH)
+	o.rowLimit = rz.rowBudget
+	if o.rowLimit <= 0 {
+		o.rowLimit = maxStrokeRows
+	}
 	rz.sc.stopped = false
 	o.limit = rz.edgeBudget
 	if o.limit <= 0 {
@@ -205,14 +323,7 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 	if !(style.Width <= maxCoord) || math.IsNaN(style.MiterLimit) || math.IsInf(style.MiterLimit, 0) {
 		return o
 	}
-	// A stroke can show only on the surface, and a join or cap reaches at most
-	// the miter limit times the half width past its vertex.
-	ml := style.MiterLimit
-	if ml <= 0 {
-		ml = defaultMiterLimit
-	}
-	m := math.Min(hw*(math.Max(ml, 1)+1)+1, 1e7)
-	box := dashBox{-m, -m, float64(clampW) + m, float64(clampH) + m}
+	box := strokeCullBox(style, clampW, clampH)
 	// stopped polls the caller's stop function every pollEvery pieces and
 	// reports whether the stroke is to end here, over budget or abandoned.
 	n := 0
@@ -227,11 +338,14 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 		}
 		return false
 	}
-	// A dash piece is at least one four-edge segment, so a run of pieces as long
-	// as the budget is already past it; and the stop function is asked every
-	// pollEvery pieces, so neither waits for the whole line to be cut.
+	// The runs cut count the edges they will build, four to a segment that has a
+	// length (a zero-length dash builds none, so a line of them is never cut
+	// short): past the budget the dashes alone have built more edges than it
+	// holds, so what is cut after that is never drawn but is held in memory. The
+	// stop function is asked every pollEvery pieces (made, dashes and gaps), so it
+	// does not wait for the whole line to be cut either.
 	gate := func(made int) bool {
-		if made >= o.limit {
+		if rz.ds.edges > o.limit {
 			o.truncated = true
 			return true
 		}
@@ -242,9 +356,17 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 		return false
 	}
 	defer rz.ds.release(o.limit)
-	lines, _ := rz.ds.strokeLines(pth, style, box, gate)
+	lines, _ := rz.ds.strokeLines(pth, style, box, max(o.limit, minFlattenPoints), gate)
 	if rz.sc.stopped {
 		return o // abandoned: nothing of it is wanted
+	}
+	// A curve that shows was flattened coarser than asked because the flatten
+	// budget ran out or the depth cap stopped it short of flat, or a dash phase
+	// was measured short because the counting allowance ran out, whether or not
+	// any edge was built for it (one inside a dash gap builds none): that is a
+	// truncation, and is reported as one.
+	if rz.ds.cull.starved {
+		o.truncated = true
 	}
 	for _, line := range lines {
 		pts := line.pts
@@ -363,13 +485,16 @@ type dashScratch struct {
 	pts     []point
 	from    int // where in pts the run in progress begins; -1 when there is none
 	pattern []float64
+	flat    int // points the last stroke's flattening made: its work, for the tests
+	edges   int // edges the runs cut so far will build at the least (see flush)
+	cull    flatCull
 }
 
 // reset forgets the last stroke's runs, keeping the room they took. The runs are
 // cleared, since one cut before pts grew would keep the old array alive.
 func (ds *dashScratch) reset() {
 	clear(ds.runs)
-	ds.runs, ds.pts, ds.from = ds.runs[:0], ds.pts[:0], -1
+	ds.runs, ds.pts, ds.from, ds.edges = ds.runs[:0], ds.pts[:0], -1, 0
 }
 
 // release is reset at the end of a stroke that could build limit edges. It also
@@ -391,13 +516,21 @@ func (ds *dashScratch) add(p point) {
 	if ds.from < 0 {
 		ds.from = len(ds.pts)
 	}
-	ds.pts = append(ds.pts, p)
+	ds.pts = append(room(ds.pts), p)
 }
 
 // flush ends the run in progress. One of a single point draws nothing.
 func (ds *dashScratch) flush() {
 	if ds.from >= 0 && len(ds.pts)-ds.from > 1 {
-		ds.runs = append(ds.runs, polyline{pts: ds.pts[ds.from:len(ds.pts):len(ds.pts)]})
+		run := ds.pts[ds.from:len(ds.pts):len(ds.pts)]
+		ds.runs = append(room(ds.runs), polyline{pts: run})
+		// The four edges of each segment that has a length: what drawing the run
+		// builds at the least, joins and caps aside.
+		for i := 0; i+1 < len(run); i++ {
+			if run[i] != run[i+1] {
+				ds.edges += 4
+			}
+		}
 	}
 	ds.from = -1
 }
@@ -409,11 +542,24 @@ func (ds *dashScratch) flush() {
 // gate is called with the count of pieces cut so far, each time one more is, and
 // ends the cutting when it says so: strokeLines then returns what it has and
 // aborted. A nil gate never ends it.
-func (ds *dashScratch) strokeLines(pth *Path, style StrokeStyle, box dashBox, gate func(made int) bool) (out []polyline, aborted bool) {
+//
+// maxPts is how many vertices the path's curves may be flattened into, which
+// bounds the memory of the flattening: 16 bytes each, so a stroke on a small
+// surface cannot ask for the megabytes a large one is allowed.
+func (ds *dashScratch) strokeLines(pth *Path, style StrokeStyle, box dashBox, maxPts int, gate func(made int) bool) (out []polyline, aborted bool) {
 	ds.reset()
 	budget := maxDashPieces
 	made := 0
-	for _, s := range pth.flatten(flattenTol) {
+	// A piece of a curve outside the box is one chord. For a dashed path the
+	// chord's arc is still measured (see flatCull), so every dash after it falls
+	// where a full flattening puts it.
+	ds.cull = flatCull{box: box, exact: dashed(style), over: ds.cull.over[:0], lenLeft: lenAllowance}
+	subs := pth.flattenIn(flattenTol, &ds.cull, maxPts)
+	ds.flat = 0
+	for _, s := range subs {
+		ds.flat += len(s.pts)
+	}
+	for _, s := range subs {
 		if len(s.pts) < 2 {
 			continue
 		}
@@ -421,7 +567,7 @@ func (ds *dashScratch) strokeLines(pth *Path, style StrokeStyle, box dashBox, ga
 		if s.closed && pts[len(pts)-1] != pts[0] {
 			pts = append(append([]point{}, pts...), pts[0])
 		}
-		line := polyline{pts: pts, closed: s.closed}
+		line := polyline{pts: pts, closed: s.closed, over: s.over}
 		if !dashed(style) {
 			ds.runs = append(ds.runs, line)
 			continue
@@ -541,15 +687,21 @@ func (ds *dashScratch) cut(line polyline, dash []float64, phase float64, box das
 		}
 		index, on, left = dashStart(pattern, pos+d)
 	}
+	k := 0 // the next of line.over, which is in segment order
 	for i := 0; i+1 < len(line.pts); i++ {
 		a, b := line.pts[i], line.pts[i+1]
 		segLen := math.Hypot(b.x-a.x, b.y-a.y)
+		stands := false // the segment is a chord left for an arc outside the box
+		if k < len(line.over) && line.over[k].i == i {
+			segLen, stands = line.over[k].l, true
+			k++
+		}
 		if math.IsNaN(segLen) || math.IsInf(segLen, 0) {
 			ds.flush()
 			continue
 		}
 		t0, t1, vis := box.clip(a, b)
-		if !vis {
+		if !vis || stands {
 			skip(segLen)
 			continue
 		}

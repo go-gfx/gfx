@@ -21,14 +21,16 @@ type Rasterizer struct {
 	so  strokeOut   // the pieces one stroke is made of
 	sc  sweep       // the working set of one coverage scan
 
-	edgeBudget int // stroke edge ceiling; zero means DefaultStrokeEdgeBudget
+	edgeBudget int     // stroke edge ceiling; zero means defaultBudgetFor the surface
+	rowBudget  float64 // stroke scanline-crossing ceiling; zero means maxStrokeRows
 
 	filled    bool // the last call was a Fill, and EdgeCount reads fillEdgeN
 	fillEdgeN int  // the edges the last Fill built
 }
 
 // SetEdgeBudget sets how many edges one Stroke may build before it stops
-// adding pieces (zero restores [DefaultStrokeEdgeBudget]). A stroke that hit
+// adding pieces (zero restores the default, which grows with the surface up to
+// [DefaultStrokeEdgeBudget]). A stroke that hit
 // the ceiling is drawn without its remaining pieces and [Rasterizer.Truncated]
 // reports true. Memory and time of a stroke are bounded by this number and the
 // surface, never by the values in the path or the dash pattern.
@@ -45,7 +47,11 @@ func (rz *Rasterizer) EdgeCount() int {
 }
 
 // Truncated reports whether the last Stroke ran out of its edge budget and so
-// omits some of its pieces.
+// omits some of its pieces, or drew a curve coarser than asked (a curve of
+// extreme size that the flattening budget or depth cut short). A dashed stroke
+// also reports true when the counting pass that places the dashes ran out of
+// its length allowance and measured a culled, non-flat curve by its chord: the
+// dashes after that curve are shifted from where an exact measure puts them.
 func (rz *Rasterizer) Truncated() bool { return rz.so.truncated }
 
 // SetStop installs a function polled once before every pixel row of a Fill or

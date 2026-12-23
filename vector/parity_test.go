@@ -292,10 +292,21 @@ func TestStrokeParityAgainstReplacedCode(t *testing.T) {
 				if !gok {
 					continue
 				}
-				if gox != wox || goy != woy || gw != ww || gh != wh {
-					t.Errorf("%s: box = (%d,%d,%d,%d), want (%d,%d,%d,%d)",
+				// The replaced code boxed the whole flattened path, drawn or
+				// not. The cull leaves out what cannot reach the surface, so
+				// its box may be tighter; it may not be anywhere else, and
+				// the coverage it leaves out must be nothing.
+				if gox < wox || goy < woy || gox+gw > wox+ww || goy+gh > woy+wh {
+					t.Errorf("%s: box = (%d,%d,%d,%d) not inside (%d,%d,%d,%d)",
 						ctx, gox, goy, gw, gh, wox, woy, ww, wh)
 					continue
+				}
+				if gox != wox || goy != woy || gw != ww || gh != wh {
+					framed := make([]float64, ww*wh)
+					for y := 0; y < gh; y++ {
+						copy(framed[(goy-woy+y)*ww+gox-wox:], gotCov[y*gw:(y+1)*gw])
+					}
+					gotCov = framed
 				}
 				if idx := coversClose(gotCov, wantCov, strokeParityTol); idx >= 0 {
 					t.Errorf("%s: coverage diverged at index %d: got %v want %v",

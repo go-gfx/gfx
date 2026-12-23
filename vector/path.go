@@ -177,6 +177,9 @@ const flattenMaxDepth = 24
 const (
 	flattenMaxCurvePoints = 1 << 16
 	flattenMaxPathPoints  = 1 << 20
+	// minFlattenPoints is the least a stroke's flattening is given, however
+	// small an edge budget it was set: a path of a few curves must still show.
+	minFlattenPoints = 1 << 10
 )
 
 // point is a flattened vertex in pixel units.
@@ -186,6 +189,17 @@ type point struct{ x, y float64 }
 type subpath struct {
 	pts    []point
 	closed bool
+	over   []segOver // culled chords' true lengths, by segment; see [flatCull]
+}
+
+// takeOver moves what the curve just flattened recorded in cull into over.
+func takeOver(over []segOver, cull *flatCull) []segOver {
+	if cull == nil || len(cull.over) == 0 {
+		return over
+	}
+	over = append(over, cull.over...)
+	cull.over = cull.over[:0]
+	return over
 }
 
 // maxCoord is the largest coordinate magnitude a path may carry. Past it a
@@ -211,6 +225,84 @@ func (p *Path) finite() bool {
 // issued before any MoveTo implicitly starts a sub-path at the current point
 // (initially the origin); a Close before any point is a no-op.
 func (p *Path) flatten(tol float64) []subpath {
+	return p.flattenIn(tol, nil, flattenMaxPathPoints)
+}
+
+// A flatCull is the cull a flattening is done under. Pieces of a curve that
+// stay wholly outside box are left as one chord each instead of being
+// subdivided to the tolerance, so the work follows what can touch the box and
+// not how far off it the curve's control points are.
+//
+// A chord is shorter than the arc it stands for, which would move every dash
+// after it. With exact set, the arc is therefore still walked, subdivision for
+// subdivision as a full flattening would, against an allowance of its own (lenLeft), but
+// only to add up its length: nothing is stored, and the chord's true length is
+// recorded in over. The dash phase comes out as the full flattening's, in O(1)
+// memory and in time bounded by that allowance.
+type flatCull struct {
+	box   dashBox
+	exact bool
+	over  []segOver // chords of the curve in progress whose length is not their own
+	// lenLeft is how many vertices all the counting passes of one flattening may
+	// still spend: a budget of their own, so measuring what is off the box never
+	// takes from the budget that flattens what is on it.
+	lenLeft int
+	// chordCap is how many culled chords, all curves together, cost the budget
+	// nothing (zero: no cap, for a caller that flattens a single curve). Past it a
+	// culled chord is charged to the budget like any leaf, so the vertices stored
+	// are at most the budget plus chordCap, plus one for each curve and the
+	// separators the path itself holds. chords counts the free ones so far.
+	chordCap, chords int
+	// starved is set when what is drawn is coarser than asked, or a dash phase is
+	// short: a curve that shows was cut short by the budget or the depth cap while
+	// not flat, or a counting pass ran out of lenLeft on a non-flat piece. A
+	// stroke says so with Truncated. It is not set for a culled chord that merely
+	// costs budget past the allowance: that chord is exact for what is drawn, and
+	// a visible piece the spent budget then cuts short flags itself.
+	starved bool
+}
+
+// cullChordFactor is how many times a flattening's budget its free culled chords
+// may number: a curve with the box near it has a few of them for every piece
+// that reaches the box, and a path of curves off the surface one each.
+const cullChordFactor = 4
+
+// chargeChord accounts for one culled chord: free while the allowance lasts,
+// after that a leaf of the budget. It does not flag starved itself: the chord
+// is right for a piece that misses the box, and any visible piece the spent
+// budget cuts short flags itself in flattenQuad and flattenCubic.
+func (c *flatCull) chargeChord(budget *int) {
+	if c.chordCap == 0 || c.chords < c.chordCap {
+		c.chords++
+		return
+	}
+	*budget--
+}
+
+// A segOver says that segment i of a subpath (from pts[i] to pts[i+1]) stands
+// for an arc of length l.
+type segOver struct {
+	i int
+	l float64
+}
+
+// flattenIn is flatten with a cull (see [flatCull]); a nil cull flattens every
+// curve in full. maxPts is how many vertices all the curves of the path may be
+// flattened into, at most [flattenMaxPathPoints]; a curve past its share is
+// finished with straight chords, and a vertex is 16 bytes, so this is also the
+// memory the flattening may take. A stroke passes the budget of its surface
+// (at least [minFlattenPoints]), for a dashed path as for a plain one: a piece
+// that misses the box costs the budget nothing (see [flatCull.keepQuad]), and a
+// dashed path's pieces are measured, not stored (see [flatCull]). Culled chords
+// are free only up to [cullChordFactor] times the budget; past that they are
+// charged to it. The vertices stored are then at most (1+cullChordFactor) times
+// the budget, plus one for each curve of the path and one curve's worth past the
+// budget, 16 bytes each; edges are 32 bytes up to their budget and one piece
+// past it, and a dash piece 96. The counting passes of a dashed path have their
+// own allowance, [lenAllowance]; a curve past it is measured by its chord, which
+// shifts the dashes after it, and is flagged (starved, so Truncated). With maxPts
+// zero the chord allowance is zero too: no cap.
+func (p *Path) flattenIn(tol float64, cull *flatCull, maxPts int) []subpath {
 	if !p.finite() {
 		return nil
 	}
@@ -218,7 +310,11 @@ func (p *Path) flatten(tol float64) []subpath {
 	var cur *subpath
 	var cx, cy float64 // current point
 	var sx, sy float64 // current sub-path start
-	pathLeft := flattenMaxPathPoints
+	pathLeft := min(maxPts, flattenMaxPathPoints)
+	if cull != nil {
+		cull.chordCap = cullChordFactor * pathLeft
+		cull.chords = 0
+	}
 
 	startSub := func(x, y float64) {
 		out = append(out, subpath{pts: []point{{x, y}}})
@@ -243,14 +339,16 @@ func (p *Path) flatten(tol float64) []subpath {
 			ensure()
 			budget := min(flattenMaxCurvePoints, pathLeft)
 			was := budget
-			cur.pts = flattenQuad(cur.pts, cx, cy, s.cx1, s.cy1, s.x, s.y, tol, flattenMaxDepth, &budget)
+			cur.pts = flattenQuad(cur.pts, cx, cy, s.cx1, s.cy1, s.x, s.y, tol, flattenMaxDepth, &budget, cull)
+			cur.over = takeOver(cur.over, cull)
 			pathLeft -= was - budget
 			cx, cy = s.x, s.y
 		case opCubic:
 			ensure()
 			budget := min(flattenMaxCurvePoints, pathLeft)
 			was := budget
-			cur.pts = flattenCubic(cur.pts, cx, cy, s.cx1, s.cy1, s.cx2, s.cy2, s.x, s.y, tol, flattenMaxDepth, &budget)
+			cur.pts = flattenCubic(cur.pts, cx, cy, s.cx1, s.cy1, s.cx2, s.cy2, s.x, s.y, tol, flattenMaxDepth, &budget, cull)
+			cur.over = takeOver(cur.over, cull)
 			pathLeft -= was - budget
 			cx, cy = s.x, s.y
 		default: // opClose
@@ -268,25 +366,112 @@ func (p *Path) flatten(tol float64) []subpath {
 // P0(x0,y0)-control(cx,cy)-P1(x1,y1) to out, EXCLUDING the start point P0 (the
 // caller already holds it). It subdivides at the midpoint until the control lies
 // within tol of the P0->P1 chord, or the depth budget runs out.
-func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int) []point {
+//
+// A piece whose control hull lies wholly outside cull is finished with one
+// chord, for the curve never enters the box there. A nil cull culls nothing.
+func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int, cull *flatCull) []point {
+	if cull != nil && cull.misses3(x0, y0, cx, cy, x1, y1) {
+		// Culled before the flatness test, and free: see [flatCull.keepQuad].
+		if cull.exact && distToLine(cx, cy, x0, y0, x1, y1) > tol {
+			cull.keepQuad(len(out), x0, y0, cx, cy, x1, y1, tol, depth)
+		}
+		cull.chargeChord(budget)
+		return append(out, point{x1, y1})
+	}
 	if depth <= 0 || *budget <= 1 || distToLine(cx, cy, x0, y0, x1, y1) <= tol {
+		// Not flat, and stopped by the depth or the budget: a visible piece
+		// drawn coarser than asked.
+		if cull != nil && distToLine(cx, cy, x0, y0, x1, y1) > tol {
+			cull.starved = true
+		}
 		*budget--
 		return append(out, point{x1, y1})
 	}
 	x01, y01 := (x0+cx)/2, (y0+cy)/2
 	x12, y12 := (cx+x1)/2, (cy+y1)/2
 	xm, ym := (x01+x12)/2, (y01+y12)/2
-	out = flattenQuad(out, x0, y0, x01, y01, xm, ym, tol, depth-1, budget)
-	out = flattenQuad(out, xm, ym, x12, y12, x1, y1, tol, depth-1, budget)
+	out = flattenQuad(out, x0, y0, x01, y01, xm, ym, tol, depth-1, budget, cull)
+	out = flattenQuad(out, xm, ym, x12, y12, x1, y1, tol, depth-1, budget, cull)
 	return out
+}
+
+// A piece that misses the box is one chord and costs the flattening budget
+// nothing, flat or not, dashed or not: the budget is for what shows, and a path
+// of curves off the surface, however many, cannot leave the ones on it to be
+// drawn as chords, up to the allowance below. It is tested before the piece's
+// flatness, for a flat piece off the surface is no cheaper to the curves that
+// show. What it costs is the vertex of its chord. A culled piece is never
+// subdivided, and only a piece that reaches the box is, up to the budget. A
+// curve has at most flattenMaxDepth culled pieces for each piece it flattens, so
+// the free chords have an allowance of their own, flatCull.chordCap, four times
+// the path's vertex allowance: past it a culled chord is a leaf of the budget
+// (the top-level chords of curves off the surface included), so a path of
+// enough such curves does take budget from the curves that show after them. A
+// curve that shows and is flattened coarser than asked for that reason, or
+// because it is cut by the depth, sets flatCull.starved, and the stroke
+// reports Truncated: the loss is flagged, never silent.
+//
+// keepQuad and keepCubic record, for an exact cull, the true length of the arc
+// a chord stands for; n is len(out) before the chord is appended. The counting
+// pass spends c.lenLeft, which bounds its time (see [lenAllowance]).
+func (c *flatCull) keepQuad(n int, x0, y0, cx, cy, x1, y1, tol float64, depth int) {
+	l := 0.0
+	lengthQuad(x0, y0, cx, cy, x1, y1, tol, depth, &c.lenLeft, &l, &c.starved)
+	c.over = append(c.over, segOver{n - 1, l})
+}
+
+func (c *flatCull) keepCubic(n int, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int) {
+	l := 0.0
+	lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, &c.lenLeft, &l, &c.starved)
+	c.over = append(c.over, segOver{n - 1, l})
+}
+
+// lenAllowance is how many vertices the counting passes of one stroke's
+// flattening may spend in all, wherever the curves are: as many as a path may be
+// flattened into, so a hostile path costs them at most that much time. Past it a
+// curve off the box is measured by its chord, which moves the dashes after it,
+// and the stroke reports Truncated.
+const lenAllowance = flattenMaxPathPoints
+
+// misses3 and misses4 ask the cull's box; the cull is never nil where they are
+// called.
+func (c *flatCull) misses3(x0, y0, x1, y1, x2, y2 float64) bool {
+	return c.box.misses3(x0, y0, x1, y1, x2, y2)
+}
+
+func (c *flatCull) misses4(x0, y0, x1, y1, x2, y2, x3, y3 float64) bool {
+	return c.box.misses4(x0, y0, x1, y1, x2, y2, x3, y3)
+}
+
+// misses3 reports whether the box of three points lies wholly outside bx.
+func (b *dashBox) misses3(x0, y0, x1, y1, x2, y2 float64) bool {
+	return max(x0, x1, x2) < b.x0 || min(x0, x1, x2) > b.x1 ||
+		max(y0, y1, y2) < b.y0 || min(y0, y1, y2) > b.y1
+}
+
+// misses4 reports whether the box of four points lies wholly outside b.
+func (b *dashBox) misses4(x0, y0, x1, y1, x2, y2, x3, y3 float64) bool {
+	return max(x0, x1, x2, x3) < b.x0 || min(x0, x1, x2, x3) > b.x1 ||
+		max(y0, y1, y2, y3) < b.y0 || min(y0, y1, y2, y3) > b.y1
 }
 
 // flattenCubic appends the flattened vertices of the cubic bezier
 // P0-c1-c2-P1 to out, EXCLUDING the start point P0. It subdivides at the
 // midpoint until both controls lie within tol of the P0->P1 chord, or the depth
 // budget runs out.
-func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int) []point {
+// A cull box ends a piece wholly outside it with one chord, as in [flattenQuad].
+func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int, cull *flatCull) []point {
+	if cull != nil && cull.misses4(x0, y0, c1x, c1y, c2x, c2y, x1, y1) {
+		if cull.exact && (distToLine(c1x, c1y, x0, y0, x1, y1) > tol || distToLine(c2x, c2y, x0, y0, x1, y1) > tol) {
+			cull.keepCubic(len(out), x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth)
+		}
+		cull.chargeChord(budget)
+		return append(out, point{x1, y1})
+	}
 	if depth <= 0 || *budget <= 1 || (distToLine(c1x, c1y, x0, y0, x1, y1) <= tol && distToLine(c2x, c2y, x0, y0, x1, y1) <= tol) {
+		if cull != nil && (distToLine(c1x, c1y, x0, y0, x1, y1) > tol || distToLine(c2x, c2y, x0, y0, x1, y1) > tol) {
+			cull.starved = true
+		}
 		*budget--
 		return append(out, point{x1, y1})
 	}
@@ -296,9 +481,51 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 	x012, y012 := (x01+x12)/2, (y01+y12)/2
 	x123, y123 := (x12+x23)/2, (y12+y23)/2
 	xm, ym := (x012+x123)/2, (y012+y123)/2
-	out = flattenCubic(out, x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1, budget)
-	out = flattenCubic(out, xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1, budget)
+	out = flattenCubic(out, x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1, budget, cull)
+	out = flattenCubic(out, xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1, budget, cull)
 	return out
+}
+
+// lengthQuad adds to *acc the length of the polyline flattenQuad would make of
+// the same curve, spending *budget as it would, and stores nothing.
+//
+// A piece the allowance stops short of flat (budget spent, depth left) is
+// measured by its chord, which is shorter than its arc: short is set, and the
+// caller flags it.
+func lengthQuad(x0, y0, cx, cy, x1, y1, tol float64, depth int, budget *int, acc *float64, short *bool) {
+	if depth <= 0 || *budget <= 1 || distToLine(cx, cy, x0, y0, x1, y1) <= tol {
+		if *budget <= 1 && depth > 0 && distToLine(cx, cy, x0, y0, x1, y1) > tol {
+			*short = true
+		}
+		*budget--
+		*acc += math.Hypot(x1-x0, y1-y0)
+		return
+	}
+	x01, y01 := (x0+cx)/2, (y0+cy)/2
+	x12, y12 := (cx+x1)/2, (cy+y1)/2
+	xm, ym := (x01+x12)/2, (y01+y12)/2
+	lengthQuad(x0, y0, x01, y01, xm, ym, tol, depth-1, budget, acc, short)
+	lengthQuad(xm, ym, x12, y12, x1, y1, tol, depth-1, budget, acc, short)
+}
+
+// lengthCubic is [lengthQuad] for a cubic.
+func lengthCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, depth int, budget *int, acc *float64, short *bool) {
+	if depth <= 0 || *budget <= 1 || (distToLine(c1x, c1y, x0, y0, x1, y1) <= tol && distToLine(c2x, c2y, x0, y0, x1, y1) <= tol) {
+		if *budget <= 1 && depth > 0 && (distToLine(c1x, c1y, x0, y0, x1, y1) > tol || distToLine(c2x, c2y, x0, y0, x1, y1) > tol) {
+			*short = true
+		}
+		*budget--
+		*acc += math.Hypot(x1-x0, y1-y0)
+		return
+	}
+	x01, y01 := (x0+c1x)/2, (y0+c1y)/2
+	x12, y12 := (c1x+c2x)/2, (c1y+c2y)/2
+	x23, y23 := (c2x+x1)/2, (c2y+y1)/2
+	x012, y012 := (x01+x12)/2, (y01+y12)/2
+	x123, y123 := (x12+x23)/2, (y12+y23)/2
+	xm, ym := (x012+x123)/2, (y012+y123)/2
+	lengthCubic(x0, y0, x01, y01, x012, y012, xm, ym, tol, depth-1, budget, acc, short)
+	lengthCubic(xm, ym, x123, y123, x23, y23, x1, y1, tol, depth-1, budget, acc, short)
 }
 
 // distToLine returns the perpendicular distance from (px, py) to the infinite
