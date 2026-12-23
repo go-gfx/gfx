@@ -48,7 +48,10 @@ func (rz *Rasterizer) EdgeCount() int {
 
 // Truncated reports whether the last Stroke ran out of its edge budget and so
 // omits some of its pieces, or drew a curve coarser than asked (a curve of
-// extreme size that the flattening budget or depth cut short).
+// extreme size that the flattening budget or depth cut short). A dashed stroke
+// also reports true when the counting pass that places the dashes ran out of
+// its length allowance and measured a culled, non-flat curve by its chord: the
+// dashes after that curve are shifted from where an exact measure puts them.
 func (rz *Rasterizer) Truncated() bool { return rz.so.truncated }
 
 // SetStop installs a function polled once before every pixel row of a Fill or
