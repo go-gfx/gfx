@@ -65,3 +65,33 @@ func TestCoverIntoLongScanlinesMatchesReference(t *testing.T) {
 		}
 	}
 }
+
+// TestSortScanLeavesTheActiveListAloneForShortLists holds the split in
+// sortScan: a list that fits the insertion sort goes to sortCrossings and the
+// active list is not rewritten, a longer one is sorted and the active list takes
+// the sorted order, which is what the next sub-scanline starts from.
+func TestSortScanLeavesTheActiveListAloneForShortLists(t *testing.T) {
+	for _, n := range []int{5, insertionSortMax + 40} {
+		sc := &sweep{active: make([]int32, n)}
+		xs := make([]crossing, n)
+		for i := range xs {
+			sc.active[i] = int32(i)
+			xs[i] = crossing{x: float64(n - i), dir: 1, id: int32(i)}
+		}
+		sc.sortScan(xs)
+		for i := 1; i < n; i++ {
+			if xs[i-1].x > xs[i].x {
+				t.Fatalf("n=%d: crossings not sorted at %d", n, i)
+			}
+		}
+		for k := range sc.active {
+			want := int32(k) // untouched
+			if !insertionFits(n) {
+				want = xs[k].id
+			}
+			if sc.active[k] != want {
+				t.Fatalf("n=%d: active[%d] = %d, want %d", n, k, sc.active[k], want)
+			}
+		}
+	}
+}
