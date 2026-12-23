@@ -286,19 +286,16 @@ func (sc *sweep) unpark() {
 	n := len(sc.parked) - 1
 	sc.parked[0] = sc.parked[n]
 	sc.parked = sc.parked[:n]
-	for k := 0; ; {
-		l, r, m := 2*k+1, 2*k+2, k
-		if l < n && sc.parked[l].ymax < sc.parked[m].ymax {
-			m = l
+	for k := 0; 2*k+1 < n; {
+		c := 2*k + 1 // the earlier-ending child; k grows every pass, so this ends
+		if c+1 < n && sc.parked[c+1].ymax < sc.parked[c].ymax {
+			c++
 		}
-		if r < n && sc.parked[r].ymax < sc.parked[m].ymax {
-			m = r
-		}
-		if m == k {
+		if sc.parked[k].ymax <= sc.parked[c].ymax {
 			return
 		}
-		sc.parked[k], sc.parked[m] = sc.parked[m], sc.parked[k]
-		k = m
+		sc.parked[k], sc.parked[c] = sc.parked[c], sc.parked[k]
+		k = c
 	}
 }
 
