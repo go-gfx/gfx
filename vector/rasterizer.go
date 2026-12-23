@@ -21,7 +21,7 @@ type Rasterizer struct {
 	so  strokeOut   // the pieces one stroke is made of
 	sc  sweep       // the working set of one coverage scan
 
-	edgeBudget int     // stroke edge ceiling; zero means DefaultStrokeEdgeBudget
+	edgeBudget int     // stroke edge ceiling; zero means defaultBudgetFor the surface
 	rowBudget  float64 // stroke scanline-crossing ceiling; zero means maxStrokeRows
 
 	filled    bool // the last call was a Fill, and EdgeCount reads fillEdgeN
@@ -29,7 +29,8 @@ type Rasterizer struct {
 }
 
 // SetEdgeBudget sets how many edges one Stroke may build before it stops
-// adding pieces (zero restores [DefaultStrokeEdgeBudget]). A stroke that hit
+// adding pieces (zero restores the default, which grows with the surface up to
+// [DefaultStrokeEdgeBudget]). A stroke that hit
 // the ceiling is drawn without its remaining pieces and [Rasterizer.Truncated]
 // reports true. Memory and time of a stroke are bounded by this number and the
 // surface, never by the values in the path or the dash pattern.

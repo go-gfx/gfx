@@ -131,16 +131,25 @@ type strokeOut struct {
 // maxStrokeRows is how many (edge, scanline) crossings one stroke may ask of
 // the sweep: its cost is that count (times a log), whatever the number of edges,
 // and an edge as long as the surface is tall costs a row per scanline. The limit
-// is a time budget of about 4.5 s of one core, measured on a Ryzen 9 7950X at
-// about 127 ns a counted row (BenchmarkStrokeZigzag: 8.66e6 rows in 1.10 s), so
-// 2^25 rows. It does not depend on the surface: a row's cost does not, and the
+// is a time budget, calibrated on a Ryzen 9 7950X at about 127 ns a counted row
+// (BenchmarkStrokeZigzag: 8.66e6 rows in 1.10 s), so 2^25 rows. That figure is
+// not a ceiling: a row costs more the more edges are active on it (the sweep
+// sorts them per sub-scanline), and measured worst cases at the cap are 6.5 s
+// (194 ns a row, the zigzag shape), 10.7 s to 17.3 s (300k one-segment
+// full-height subpaths, 4096x4096 and 4032x64) and about 9 s (one cubic of width
+// 1e17 with round joins on a 1x512 surface; 12 s on 386). Merge base: 8.2 s and
+// 107 s on the 1x512 and 1x2000 surfaces. Charging rows by the active edges
+// they cross is left to a follow-up, together with the coverage pass of fills.
+// The cap does not depend on the surface: the
 // edge budget already grows with the surface. A plot of several thousand
 // full-height samples on a 4096 page is a few 1e7 rows at the most and fits; a
 // stroke past it is refused further pieces like one past its edge budget.
 const maxStrokeRows = 1 << 25
 
 // DefaultStrokeEdgeBudget is how many edges one stroke may build unless
-// [Rasterizer.SetEdgeBudget] says otherwise: 2^20 edges, 32 MiB. A round cap
+// [Rasterizer.SetEdgeBudget] says otherwise: 2^20 edges, 32 MiB of edges, and
+// with the flattening, the dash runs and the sweep's own tables a measured peak
+// live heap of 99.6 MiB (363 MiB allocated over the stroke). A round cap
 // or join is hundreds of edges and a dashed line is as many pieces as it
 // likes, so the count of pieces alone does not bound the work; this does.
 // Pieces are all-or-nothing, so a stroke can pass it by at most [maxPieceEdges].
