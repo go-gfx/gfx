@@ -120,7 +120,7 @@ func rasterBoundedViolation(data []byte, grant func(int) int) string {
 		if n := rz.EdgeCount(); n > budget+maxPieceEdges {
 			return fmt.Sprintf("stroke built %d edges, bound %d", n, budget+maxPieceEdges)
 		}
-		if rz.so.rows > maxStrokeRows+maxPieceEdges*H {
+		if !(rz.so.rows <= maxStrokeRows+maxPieceEdges*H) { // false for NaN too
 			return fmt.Sprintf("stroke swept %v rows, bound %v", rz.so.rows, float64(maxStrokeRows))
 		}
 		for _, rule := range []FillRule{NonZero, EvenOdd} {

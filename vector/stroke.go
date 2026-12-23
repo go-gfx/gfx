@@ -149,7 +149,9 @@ const maxStrokeRows = 1 << 25
 // DefaultStrokeEdgeBudget is how many edges one stroke may build unless
 // [Rasterizer.SetEdgeBudget] says otherwise: 2^20 edges, 32 MiB of edges, and
 // with the flattening, the dash runs and the sweep's own tables a measured peak
-// live heap of 99.6 MiB (363 MiB allocated over the stroke). A round cap
+// live heap of 99.6 MiB (the bytes allocated over the stroke are churn that
+// grows with the input: 363 MiB in one measured case, 410 MiB at 400000 far-off
+// cubics, and not a ceiling). A round cap
 // or join is hundreds of edges and a dashed line is as many pieces as it
 // likes, so the count of pieces alone does not bound the work; this does.
 // Pieces are all-or-nothing, so a stroke can pass it by at most [maxPieceEdges].
@@ -210,7 +212,21 @@ func (o *strokeOut) poly(pts []point) {
 	for i := range pts {
 		j := (i + 1) % len(pts)
 		o.edges = append(o.edges, edge{pts[i].x, pts[i].y, pts[j].x, pts[j].y})
-		o.rows += max(0, min(max(pts[i].y, pts[j].y), o.clipH)-max(min(pts[i].y, pts[j].y), 0))
+		// Plain comparisons, not min and max: those handle NaN and cost a few
+		// ns an edge on the hot path. A NaN end adds nothing.
+		y0, y1 := pts[i].y, pts[j].y
+		if y0 > y1 {
+			y0, y1 = y1, y0
+		}
+		if y0 < 0 {
+			y0 = 0
+		}
+		if y1 > o.clipH {
+			y1 = o.clipH
+		}
+		if y1 > y0 {
+			o.rows += y1 - y0
+		}
 		o.cover(pts[i].x, pts[i].y)
 	}
 }
