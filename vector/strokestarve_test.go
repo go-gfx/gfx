@@ -121,6 +121,11 @@ func TestDashGateCountsEdgesNotToggles(t *testing.T) {
 // proportional. Measured: 0.0130 over the 200 seeded strokes below, and 0.0305
 // (culled against full flattening) and 0.0433 (against the unmodified main)
 // over 60 other random strokes in review. 0.05 is set above the largest of them.
+//
+// This is a MEASURED margin, not a derived bound: with 4 sub-scanlines one flipped
+// sample row changes a pixel's coverage by up to 0.25, so a pixel the flip
+// reaches could differ by that much. What the test checks is only that none of
+// the sampled strokes does.
 const roundCapCoverBound = 0.05
 
 // TestStrokeRoundCapPhaseRandom measures that difference over 200 seeded random

@@ -247,6 +247,32 @@ type flatCull struct {
 	// still spend: a budget of their own, so measuring what is off the box never
 	// takes from the budget that flattens what is on it.
 	lenLeft int
+	// chordCap is how many culled chords, all curves together, cost the budget
+	// nothing (zero: no cap, for a caller that flattens a single curve). Past it a
+	// culled chord is charged to the budget like any leaf, so the vertices stored
+	// are at most the budget plus chordCap, plus one for each curve and the
+	// separators the path itself holds. chords counts the free ones so far.
+	chordCap, chords int
+	// starved is set when a curve that shows was cut short by the budget, not by
+	// its flatness or the depth cap: what is drawn is coarser than asked, and a
+	// stroke says so with Truncated.
+	starved bool
+}
+
+// cullChordFactor is how many times a flattening's budget its free culled chords
+// may number: a curve with the box near it has a few of them for every piece
+// that reaches the box, and a path of curves off the surface one each.
+const cullChordFactor = 4
+
+// chargeChord accounts for one culled chord: free while the allowance lasts,
+// after that a leaf of the budget, which is then cut short and says so.
+func (c *flatCull) chargeChord(budget *int) {
+	if c.chordCap == 0 || c.chords < c.chordCap {
+		c.chords++
+		return
+	}
+	*budget--
+	c.starved = true
 }
 
 // A segOver says that segment i of a subpath (from pts[i] to pts[i+1]) stands
@@ -263,9 +289,14 @@ type segOver struct {
 // memory the flattening may take. A stroke passes the budget of its surface
 // (at least [minFlattenPoints]), for a dashed path as for a plain one: a piece
 // that misses the box costs the budget nothing (see [flatCull.keepQuad]), and a
-// dashed path's pieces are measured, not stored (see [flatCull]). The memory of a
-// stroke is then at most 16 bytes a vertex and 32 an edge, each up to its
-// budget and one curve or piece past it, plus 96 bytes a dash piece.
+// dashed path's pieces are measured, not stored (see [flatCull]). Culled chords
+// are free only up to [cullChordFactor] times the budget; past that they are
+// charged to it. The vertices stored are then at most (1+cullChordFactor) times
+// the budget, plus one for each curve of the path and one curve's worth past the
+// budget, 16 bytes each; edges are 32 bytes up to their budget and one piece
+// past it, and a dash piece 96. The counting passes of a dashed path have their
+// own allowance, [lenAllowance]; a curve past it is measured by its chord, which
+// shifts the dashes after it and is not flagged.
 func (p *Path) flattenIn(tol float64, cull *flatCull, maxPts int) []subpath {
 	if !p.finite() {
 		return nil
@@ -275,6 +306,10 @@ func (p *Path) flattenIn(tol float64, cull *flatCull, maxPts int) []subpath {
 	var cx, cy float64 // current point
 	var sx, sy float64 // current sub-path start
 	pathLeft := min(maxPts, flattenMaxPathPoints)
+	if cull != nil {
+		cull.chordCap = cullChordFactor * pathLeft
+		cull.chords = 0
+	}
 
 	startSub := func(x, y float64) {
 		out = append(out, subpath{pts: []point{{x, y}}})
@@ -335,9 +370,13 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 		if cull.exact && distToLine(cx, cy, x0, y0, x1, y1) > tol {
 			cull.keepQuad(len(out), x0, y0, cx, cy, x1, y1, tol, depth)
 		}
+		cull.chargeChord(budget)
 		return append(out, point{x1, y1})
 	}
 	if depth <= 0 || *budget <= 1 || distToLine(cx, cy, x0, y0, x1, y1) <= tol {
+		if *budget <= 1 && cull != nil && depth > 0 && distToLine(cx, cy, x0, y0, x1, y1) > tol {
+			cull.starved = true
+		}
 		*budget--
 		return append(out, point{x1, y1})
 	}
@@ -356,9 +395,10 @@ func flattenQuad(out []point, x0, y0, cx, cy, x1, y1, tol float64, depth int, bu
 // off the surface is no cheaper to the curves that show. What it costs is the
 // vertex of its chord, which is less than the segment of the path that
 // describes it. A culled piece is never subdivided, and only a piece that
-// reaches the box is, up to the budget, so the work and the memory still follow
-// the budget: a curve has at most flattenMaxDepth culled pieces for each piece
-// it flattens.
+// reaches the box is, up to the budget. A curve has at most flattenMaxDepth
+// culled pieces for each piece it flattens, so the free chords have an allowance
+// of their own, flatCull.chordCap: past it a culled chord is a leaf of the
+// budget, and the stroke reports Truncated.
 //
 // keepQuad and keepCubic record, for an exact cull, the true length of the arc
 // a chord stands for; n is len(out) before the chord is appended. The counting
@@ -414,9 +454,13 @@ func flattenCubic(out []point, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol float64, 
 		if cull.exact && (distToLine(c1x, c1y, x0, y0, x1, y1) > tol || distToLine(c2x, c2y, x0, y0, x1, y1) > tol) {
 			cull.keepCubic(len(out), x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth)
 		}
+		cull.chargeChord(budget)
 		return append(out, point{x1, y1})
 	}
 	if depth <= 0 || *budget <= 1 || (distToLine(c1x, c1y, x0, y0, x1, y1) <= tol && distToLine(c2x, c2y, x0, y0, x1, y1) <= tol) {
+		if *budget <= 1 && cull != nil && depth > 0 && (distToLine(c1x, c1y, x0, y0, x1, y1) > tol || distToLine(c2x, c2y, x0, y0, x1, y1) > tol) {
+			cull.starved = true
+		}
 		*budget--
 		return append(out, point{x1, y1})
 	}

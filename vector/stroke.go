@@ -331,6 +331,12 @@ func (rz *Rasterizer) strokeEdges(pth *Path, style StrokeStyle, clampW, clampH i
 	if rz.sc.stopped {
 		return o // abandoned: nothing of it is wanted
 	}
+	// A curve that shows was flattened coarser than asked because the flatten
+	// budget ran out, whether or not any edge was built for it (one inside a dash
+	// gap builds none): that is a truncation, and is reported as one.
+	if rz.ds.cull.starved {
+		o.truncated = true
+	}
 	for _, line := range lines {
 		pts := line.pts
 		for i := 0; i+1 < len(pts); i++ {
