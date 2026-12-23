@@ -119,6 +119,11 @@ type sweep struct {
 	active []int32   // the ones the scan is inside, in no particular order
 	next   int       // how far into order the scan has reached
 
+	lo, hi   float64  // the box, in x, that parkable edges are judged against
+	parked   []parked // edges wholly outside the box, a min-heap on ymax
+	leftWind int      // winding of the parked edges left of the box
+	rightN   int      // how many parked edges lie right of it
+
 	stop    func() bool // polled before each pixel row; true abandons the scan
 	stopped bool        // the last scan was abandoned
 }
@@ -131,6 +136,8 @@ func (sc *sweep) start(edges []edge) {
 	sc.order = sc.order[:0]
 	sc.active = sc.active[:0]
 	sc.next = 0
+	sc.parked = sc.parked[:0]
+	sc.leftWind, sc.rightN = 0, 0
 	for i, e := range edges {
 		if e.y0 == e.y1 {
 			continue
@@ -164,10 +171,27 @@ func grow(s []float64, n int) []float64 {
 // crossings is where the edges cut the line y=sy. Successive calls must ask
 // for ascending sy: the scan takes up each edge as it reaches it and drops it
 // once past, so no edge is looked at on a scanline it cannot reach.
+//
+// An edge that lies wholly outside the box (parkable) is not kept in the active
+// list: it cannot put ink on any pixel, and only its winding and its existence
+// matter, to the spans that run out to it. Those are folded into leftWind and
+// rightN, and the edge is retired from a heap on ymax. The crossings returned
+// are the near ones, in slots 1 and up of sc.xs; slot 0 is where coverInto puts
+// the sentinel standing for the left parked edges.
 func (sc *sweep) crossings(edges []edge, sy float64) []crossing {
+	for len(sc.parked) > 0 && sc.parked[0].ymax <= sy {
+		sc.unpark()
+	}
 	for sc.next < len(sc.order) && sc.ymin[sc.order[sc.next]] <= sy {
-		sc.active = append(sc.active, sc.order[sc.next])
+		i := sc.order[sc.next]
 		sc.next++
+		if left, ok := sc.parkable(edges[i]); ok {
+			if sc.ymax[i] > sy {
+				sc.park(edges[i], sc.ymax[i], left)
+			}
+			continue
+		}
+		sc.active = append(sc.active, i)
 	}
 	keep := sc.active[:0]
 	for _, i := range sc.active {
@@ -176,7 +200,7 @@ func (sc *sweep) crossings(edges []edge, sy float64) []crossing {
 		}
 	}
 	sc.active = keep
-	sc.xs = sc.xs[:0]
+	sc.xs = append(sc.xs[:0], crossing{})
 	for _, i := range sc.active {
 		// Every active edge has been reached and not yet passed, under the
 		// half-open [ymin, ymax) convention that counts a vertex shared by two
@@ -189,7 +213,93 @@ func (sc *sweep) crossings(edges []edge, sy float64) []crossing {
 		t := (sy - e.y0) / (e.y1 - e.y0)
 		sc.xs = append(sc.xs, crossing{x: e.x0 + t*(e.x1-e.x0), dir: dir, id: i})
 	}
-	return sc.xs
+	return sc.xs[1:]
+}
+
+// A parked is an edge kept out of the active list because it is wholly left or
+// right of the box, until the scan passes ymax.
+type parked struct {
+	ymax float64
+	dir  int32
+	left bool
+}
+
+// parkMargin is how far outside the box an edge must lie, in pixels, to be
+// parked: a crossing computed by interpolation may stray a rounding error past
+// the edge's own x range, and the margin keeps that from reaching the box.
+const parkMargin = 1
+
+// parkLimit bounds the coordinates of a parkable edge, so the interpolation of
+// a crossing cannot overflow; NaN and infinite edges are never parked.
+const parkLimit = 1e15
+
+// parkable reports whether e lies wholly left (left) or right of the box
+// [sc.lo, sc.hi], by more than parkMargin, with coordinates that are finite
+// and not extreme.
+func (sc *sweep) parkable(e edge) (left, ok bool) {
+	switch {
+	case e.x0 < sc.lo-parkMargin && e.x1 < sc.lo-parkMargin:
+		left = true
+	case e.x0 > sc.hi+parkMargin && e.x1 > sc.hi+parkMargin:
+	default:
+		return false, false
+	}
+	// The comparisons above are false for NaN; the bound below keeps out the
+	// infinite and the extreme.
+	in := func(v float64) bool { return v > -parkLimit && v < parkLimit }
+	if !in(e.x0) || !in(e.x1) || !in(e.y0) || !in(e.y1) {
+		return false, false
+	}
+	return left, true
+}
+
+// park takes e out of the scan until ymax.
+func (sc *sweep) park(e edge, ymax float64, left bool) {
+	dir := int32(1)
+	if e.y0 > e.y1 {
+		dir = -1
+	}
+	if left {
+		sc.leftWind += int(dir)
+	} else {
+		sc.rightN++
+	}
+	sc.parked = append(sc.parked, parked{ymax, dir, left})
+	for k := len(sc.parked) - 1; k > 0; {
+		p := (k - 1) / 2
+		if sc.parked[p].ymax <= sc.parked[k].ymax {
+			break
+		}
+		sc.parked[p], sc.parked[k] = sc.parked[k], sc.parked[p]
+		k = p
+	}
+}
+
+// unpark retires the parked edge that ends first.
+func (sc *sweep) unpark() {
+	top := sc.parked[0]
+	if top.left {
+		sc.leftWind -= int(top.dir)
+	} else {
+		sc.rightN--
+	}
+	n := len(sc.parked) - 1
+	sc.parked[0] = sc.parked[n]
+	sc.parked = sc.parked[:n]
+	for k := 0; ; {
+		l, r, m := 2*k+1, 2*k+2, k
+		if l < n && sc.parked[l].ymax < sc.parked[m].ymax {
+			m = l
+		}
+		if r < n && sc.parked[r].ymax < sc.parked[m].ymax {
+			m = r
+		}
+		if m == k {
+			return
+		}
+		sc.parked[k], sc.parked[m] = sc.parked[m], sc.parked[k]
+		k = m
+	}
 }
 
 // sortScan orders the crossings [sweep.crossings] returned, by ascending x. A
@@ -203,8 +313,12 @@ func (sc *sweep) crossings(edges []edge, sy float64) []crossing {
 // scanSortSlack places a crossing, on average, the list is not near sorted (the
 // first scanline, or an edge set that swaps wholesale), and the long sort takes
 // over. The order of ties differs from sortCrossings's, which bounds only a
-// zero-width span, so the coverage is the same. The active list is rewritten in
-// the sorted order.
+// zero-width span, so the coverage is the same for finite crossings. A NaN
+// crossing would not be: the comparison is false for it, so its place would
+// depend on the sub-scanline before. None reaches here: the paths the Rasterizer
+// builds are refused past maxCoord, NaN included (path.go), so every edge is
+// finite. The active list is rewritten in the sorted order; it must hold at
+// least len(xs) edges, which only a direct caller can get wrong.
 func (sc *sweep) sortScan(xs []crossing) {
 	if insertionFits(len(xs)) {
 		sortCrossings(xs)
@@ -244,6 +358,7 @@ func coverInto(cov []float64, edges []edge, rule FillRule, ox, oy, w, h, ss int,
 	if sc == nil {
 		sc = &sweep{}
 	}
+	sc.lo, sc.hi = float64(ox), float64(ox+w)
 	sc.start(edges)
 	sc.stopped = false
 	inv := 1.0 / float64(ss)
@@ -256,11 +371,23 @@ func coverInto(cov []float64, edges []edge, rule FillRule, ox, oy, w, h, ss int,
 		row := cov[py*w : py*w+w]
 		for s := 0; s < ss; s++ {
 			sy := float64(oy+py) + (float64(s)+0.5)*inv
-			xs := sc.crossings(edges, sy)
+			near := sc.crossings(edges, sy)
+			sc.sortScan(near)
+			// The parked edges stand at the two ends: all the left ones as one
+			// crossing at -Inf carrying their winding, any right one as a
+			// crossing at +Inf, whose direction is never read.
+			first := 1
+			if sc.leftWind != 0 {
+				sc.xs[0] = crossing{x: math.Inf(-1), dir: int32(sc.leftWind)}
+				first = 0
+			}
+			if sc.rightN > 0 {
+				sc.xs = append(sc.xs, crossing{x: math.Inf(1)})
+			}
+			xs := sc.xs[first:]
 			if len(xs) < 2 {
 				continue
 			}
-			sc.sortScan(xs)
 			wind := 0
 			for i := 0; i < len(xs)-1; i++ {
 				wind += int(xs[i].dir)
