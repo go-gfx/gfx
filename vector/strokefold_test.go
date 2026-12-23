@@ -9,12 +9,26 @@ import "testing"
 // truncated.
 func TestStrokeDashedManySmallOffscreenCurvesDoNotStarveVisibleOne(t *testing.T) {
 	const n = 40000 // more than the 32768 vertices a 64x64 surface flattens into
+	for _, quad := range []bool{false, true} {
+		testFoldedCurves(t, n, quad)
+	}
+}
+
+func testFoldedCurves(t *testing.T, n int, quad bool) {
 	mk := func() *Path {
 		p := (&Path{}).MoveTo(-500, -500)
 		for i := 0; i < n; i++ {
-			p.CubicTo(-480, -520, -460, -480, -500, -500)
+			if quad {
+				p.QuadTo(-480, -520, -500, -500)
+			} else {
+				p.CubicTo(-480, -520, -460, -480, -500, -500)
+			}
 		}
-		return p.MoveTo(10, 10).CubicTo(10, 70, 60, 70, 60, 10)
+		p.MoveTo(10, 10)
+		if quad {
+			return p.QuadTo(35, 70, 60, 10)
+		}
+		return p.CubicTo(10, 70, 60, 70, 60, 10)
 	}
 	for _, dash := range [][]float64{{1e30, 1}, {5, 5}} {
 		style := StrokeStyle{Width: 2, Join: RoundJoin, Dash: dash}
@@ -38,7 +52,7 @@ func TestStrokeDashedManySmallOffscreenCurvesDoNotStarveVisibleOne(t *testing.T)
 			}
 		}
 		if bad != 0 || a.Truncated() {
-			t.Errorf("dash %v: %d px differ from the large-budget stroke, Truncated=%v", dash, bad, a.Truncated())
+			t.Errorf("quad=%v dash %v: %d px differ from the large-budget stroke, Truncated=%v", quad, dash, bad, a.Truncated())
 		}
 	}
 }
