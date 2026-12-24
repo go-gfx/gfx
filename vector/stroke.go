@@ -154,7 +154,11 @@ const maxStrokeRows = 1 << 25
 // 4096x4096 surface, their arms 1e15 off it: the flattening holds 7.57 million
 // vertices, 115 MiB of capacity, sampled with the collector at 5%; the bytes
 // allocated over a stroke are churn that grows with the input, and not a
-// ceiling). A round cap
+// ceiling). The sweep also
+// keeps 16 B for each edge it parks off the box, and the [Rasterizer] holds that
+// capacity for its next stroke: 8.7 MiB after a zigzag of 1048004 edges left of a
+// 4096x4096 surface (peak 131 MiB there, 126 MiB without parking), and about
+// 17 MiB if all 2^20 are parked at once. A round cap
 // or join is hundreds of edges and a dashed line is as many pieces as it
 // likes, so the count of pieces alone does not bound the work; this does.
 // Pieces are all-or-nothing, so a stroke can pass it by at most [maxPieceEdges].

@@ -163,6 +163,47 @@ func TestCoverIntoFillsFromParkedEdgesAlone(t *testing.T) {
 	}
 }
 
+// A parked edge that ends exactly on a sample centre no longer crosses it: the
+// half-open [ymin, ymax) convention of the swept edges holds for the parked ones.
+// With two sub-scanlines a row, y=10.25 is a centre.
+func TestCoverIntoParkedEdgeEndingOnASampleCentre(t *testing.T) {
+	const w, h, ss, end = 8, 16, 2, 10.25
+	for name, x := range map[string]float64{"left": -100, "right": 100} {
+		edges := []edge{{x, 0, x, end}, {4, h, 4, 0}}
+		ref := []refEdge{{x, 0, x, end}, {4, h, 4, 0}}
+		got := make([]float64, w*h)
+		coverInto(got, edges, NonZero, 0, 0, w, h, ss, nil)
+		want := make([]float64, w*h)
+		refCoverInto(want, ref, NonZero, 0, 0, w, h, ss, nil)
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("%s: pixel %d got %v want %v", name, i, got[i], want[i])
+			}
+		}
+	}
+}
+
+// An edge is parked only when it reaches more than parkLife below the centre
+// that takes it up: one that reaches exactly that far is swept.
+func TestCrossingsParkLife(t *testing.T) {
+	const sy = 0.25
+	for name, tc := range map[string]struct {
+		ymax   float64
+		parked int
+	}{
+		"exactly parkLife": {sy + parkLife, 0},
+		"longer":           {sy + parkLife + 0.25, 1},
+	} {
+		edges := []edge{{-100, 0, -100, tc.ymax}}
+		sc := &sweep{lo: 0, hi: 8}
+		sc.start(edges)
+		xs := sc.crossings(edges, sy)
+		if len(sc.parked) != tc.parked || len(xs) != 1-tc.parked {
+			t.Errorf("%s: %d parked, %d crossings; want %d, %d", name, len(sc.parked), len(xs), tc.parked, 1-tc.parked)
+		}
+	}
+}
+
 // Only a finite, moderate edge that clears the box by the margin is parked: an
 // edge with NaN, infinite or huge coordinates, or one that reaches the margin, is
 // swept like any other.
