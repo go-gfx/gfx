@@ -1,11 +1,16 @@
 package resample
 
-import "math"
+import (
+	"image"
+	"math"
+)
 
 // This file holds the low-level resampling kernels operating on straight-alpha
-// RGBA byte planes (srcW*srcH -> dstW*dstH). The public entry points in
-// resample.go wrap them over raster.Image. The separable filtered passes route
-// their hot vertical accumulation through the axpy SIMD seam (simd*.go).
+// RGBA byte planes (srcW*srcH -> dstW*dstH). Each writes only the window win of
+// the destination, so its dst holds win.Dx()*win.Dy() pixels. The public entry
+// points in resample.go wrap them over raster.Image. The separable filtered
+// passes route their hot vertical accumulation through the axpy SIMD seam
+// (simd*.go).
 
 // clampByte rounds v to the nearest byte, clamping to [0, 255].
 func clampByte(v float64) uint8 {
@@ -31,17 +36,21 @@ func clampIndex(i, n int) int {
 
 // resizeNearest selects, for each destination pixel, the source pixel nearest
 // the point it maps back to. Exact for integer enlargements, blocky otherwise.
-func resizeNearest(dst, src []uint8, srcW, srcH, dstW, dstH int) {
-	for y := 0; y < dstH; y++ {
-		sy := y * srcH / dstH
-		for x := 0; x < dstW; x++ {
-			sx := x * srcW / dstW
+//
+// The products are taken in 64 bits: a destination index and a source size are
+// each below 1<<31, but their product does not fit a 32-bit int.
+func resizeNearest(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rectangle) {
+	di := 0
+	for y := win.Min.Y; y < win.Max.Y; y++ {
+		sy := int(int64(y) * int64(srcH) / int64(dstH))
+		for x := win.Min.X; x < win.Max.X; x++ {
+			sx := int(int64(x) * int64(srcW) / int64(dstW))
 			si := (sy*srcW + sx) * 4
-			di := (y*dstW + x) * 4
 			dst[di] = src[si]
 			dst[di+1] = src[si+1]
 			dst[di+2] = src[si+2]
 			dst[di+3] = src[si+3]
+			di += 4
 		}
 	}
 }
@@ -49,16 +58,17 @@ func resizeNearest(dst, src []uint8, srcW, srcH, dstW, dstH int) {
 // resizeBilinear scales src into dst by bilinear interpolation, sampling at the
 // centre of each destination pixel mapped back into source space with
 // clamp-to-edge addressing.
-func resizeBilinear(dst, src []uint8, srcW, srcH, dstW, dstH int) {
+func resizeBilinear(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rectangle) {
 	scaleX := float64(srcW) / float64(dstW)
 	scaleY := float64(srcH) / float64(dstH)
-	for y := 0; y < dstH; y++ {
+	di := 0
+	for y := win.Min.Y; y < win.Max.Y; y++ {
 		fy := (float64(y)+0.5)*scaleY - 0.5
 		y0 := int(math.Floor(fy))
 		wy := fy - float64(y0)
 		y0c := clampIndex(y0, srcH)
 		y1c := clampIndex(y0+1, srcH)
-		for x := 0; x < dstW; x++ {
+		for x := win.Min.X; x < win.Max.X; x++ {
 			fx := (float64(x)+0.5)*scaleX - 0.5
 			x0 := int(math.Floor(fx))
 			wx := fx - float64(x0)
@@ -68,12 +78,12 @@ func resizeBilinear(dst, src []uint8, srcW, srcH, dstW, dstH int) {
 			i01 := (y0c*srcW + x1c) * 4
 			i10 := (y1c*srcW + x0c) * 4
 			i11 := (y1c*srcW + x1c) * 4
-			di := (y*dstW + x) * 4
 			for c := 0; c < 4; c++ {
 				top := float64(src[i00+c])*(1-wx) + float64(src[i01+c])*wx
 				bot := float64(src[i10+c])*(1-wx) + float64(src[i11+c])*wx
 				dst[di+c] = clampByte(top*(1-wy) + bot*wy)
 			}
+			di += 4
 		}
 	}
 }
@@ -84,14 +94,18 @@ func resizeBilinear(dst, src []uint8, srcW, srcH, dstW, dstH int) {
 // scratch. This is PIL's Image.BOX / OpenCV's INTER_AREA; at integer ratios it
 // is the block mean (scikit-image downscale_local_mean); enlarging it reduces to
 // nearest-neighbour.
-func resizeArea(dst, src []uint8, srcW, srcH, dstW, dstH int) {
-	xs, xc, xw := boxSpans(srcW, dstW)
-	ys, yc, yw := boxSpans(srcH, dstH)
+//
+// The scratch holds only the source rows the window reads.
+func resizeArea(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rectangle) {
+	xs, xc, xw := boxSpans(srcW, dstW, win.Min.X, win.Max.X)
+	ys, yc, yw := boxSpans(srcH, dstH, win.Min.Y, win.Max.Y)
+	first, end := sourceRange(ys, yc)
+	winW, winH := win.Dx(), win.Dy()
 
-	tmp := make([]float64, srcH*dstW*4)
-	for y := 0; y < srcH; y++ {
-		srcRow, tmpRow, wi := y*srcW*4, y*dstW*4, 0
-		for x := 0; x < dstW; x++ {
+	tmp := make([]float64, (end-first)*winW*4)
+	for y := first; y < end; y++ {
+		srcRow, tmpRow, wi := y*srcW*4, (y-first)*winW*4, 0
+		for x := 0; x < winW; x++ {
 			var acc [4]float64
 			var sum float64
 			for k := 0; k < xc[x]; k++ {
@@ -113,14 +127,14 @@ func resizeArea(dst, src []uint8, srcW, srcH, dstW, dstH int) {
 	}
 
 	wi := 0
-	for y := 0; y < dstH; y++ {
-		dstRow := y * dstW * 4
-		for x := 0; x < dstW; x++ {
+	for y := 0; y < winH; y++ {
+		dstRow := y * winW * 4
+		for x := 0; x < winW; x++ {
 			var acc [4]float64
 			var sum float64
 			for k := 0; k < yc[y]; k++ {
 				w := yw[wi+k]
-				ti := (ys[y]+k)*dstW*4 + x*4
+				ti := (ys[y]-first+k)*winW*4 + x*4
 				acc[0] += tmp[ti] * w
 				acc[1] += tmp[ti+1] * w
 				acc[2] += tmp[ti+2] * w
@@ -145,16 +159,25 @@ func resizeArea(dst, src []uint8, srcW, srcH, dstW, dstH int) {
 // With premultiply set the colour channels are multiplied by alpha before
 // filtering and divided out afterwards (the transparent-edge fringe fix); with
 // it clear every channel, alpha included, is filtered independently.
-func resampleFiltered(dst, src []uint8, srcW, srcH, dstW, dstH int, f Filter, premultiply bool) {
-	xc := filterCoeffs(srcW, dstW, f)
-	yc := filterCoeffs(srcH, dstH, f)
+//
+// Only the source rows the window reads are filtered: from here on row 0 of the
+// source, of the scratch and of the vertical plan is the first of them.
+func resampleFiltered(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rectangle, f Filter, premultiply bool) {
+	xc := filterCoeffs(srcW, dstW, win.Min.X, win.Max.X, f)
+	yc := filterCoeffs(srcH, dstH, win.Min.Y, win.Max.Y, f)
+	first, end := sourceRange(yc.starts, yc.counts)
+	src = src[first*srcW*4:]
+	for i := range yc.starts {
+		yc.starts[i] -= first
+	}
 
-	rowLen := dstW * 4
-	tmp := make([]float64, srcH*rowLen)
-	forLines(srcH, dstW, func(lo, hi int) {
-		resampleH(tmp, src, srcW, dstW, lo, hi, xc, premultiply)
+	winW := win.Dx()
+	rowLen := winW * 4
+	tmp := make([]float64, (end-first)*rowLen)
+	forLines(end-first, winW, func(lo, hi int) {
+		resampleH(tmp, src, srcW, winW, lo, hi, xc, premultiply)
 	})
-	forLines(dstH, dstW, func(lo, hi int) {
+	forLines(win.Dy(), winW, func(lo, hi int) {
 		resampleV(dst, tmp, rowLen, lo, hi, yc, premultiply)
 	})
 }

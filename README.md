@@ -16,7 +16,7 @@ rasterization — each usable on its own, with no third-party dependencies.
 | `geometry` | points, rectangles, affine transforms |
 | `color`    | full colour science: HSV/HSL/HWB, XYZ/Lab/LCh/Luv/OKLab/OKLCH, Y′CbCr, CMYK, D65↔D50 Bradford, ΔE (76/94/2000/OK), separable + non-separable blends, premultiplied alpha |
 | `raster`   | shared pixel-buffer / pixel-format substrate |
-| `resample` | high-quality resizing: box/area, bicubic (Catmull-Rom), Lanczos |
+| `resample` | high-quality resizing: box/area, bicubic (Catmull-Rom), Lanczos; `ResizeWindow` computes only a visible part of the result |
 | `codec`    | image decoders/encoders: png, jpeg, gif, webp, tiff, bmp, ico, icns, jpeg 2000, jbig2, netpbm, qoi |
 | `vector`   | paths, a **path-data parser** shared by SVG/ODF/OpenXPS, anti-aliased fill/stroke rasterizer (round joins & caps, non-zero / even-odd), linear/radial gradients, source-over compositing |
 | `iso`      | isometric projection (project / unproject / depth-sort) and shaded pixel primitives — cube, brick, pyramid, slope, line, side — composited into a depth-ordered scene (the pure-Go obelisk.js) |

@@ -12,6 +12,9 @@
 // back out afterwards, which removes the fringe; it is what you want whenever the
 // source has transparency. The two coincide on a fully opaque image.
 //
+// ResizeWindow and ResizeWindowPremultiplied compute only a rectangle of the
+// result, byte for byte what cropping the whole would give.
+//
 // The bicubic and Lanczos modes follow Pillow's convolution resampler: the
 // filter footprint widens with the reduction factor, so they antialias a
 // reduction as well as interpolate an enlargement. They match Pillow to a high
@@ -21,6 +24,8 @@ package resample
 
 import (
 	"fmt"
+	"image"
+	"math"
 
 	"github.com/go-gfx/gfx/color"
 	"github.com/go-gfx/gfx/raster"
@@ -55,27 +60,13 @@ const (
 
 // Resize returns src scaled to w by h pixels using the given mode, filtering
 // each channel independently (straight alpha). It returns an error if w or h is
-// not positive, or for an unknown mode.
+// not positive or is over 1<<31 - 1, if the result is too large to address, if
+// src is empty, or for an unknown mode.
+//
+// The result takes 4*w*h bytes. A caller whose w and h come from an untrusted
+// document, and who shows only part of the result, wants ResizeWindow.
 func Resize(src *raster.Image, w, h int, mode Mode) (*raster.Image, error) {
-	if w <= 0 || h <= 0 {
-		return nil, fmt.Errorf("resample: dimensions must be positive, got %dx%d", w, h)
-	}
-	dst := raster.New(w, h)
-	switch mode {
-	case Nearest:
-		resizeNearest(dst.Pix, src.Pix, src.W, src.H, w, h)
-	case Bilinear:
-		resizeBilinear(dst.Pix, src.Pix, src.W, src.H, w, h)
-	case Box:
-		resizeArea(dst.Pix, src.Pix, src.W, src.H, w, h)
-	case Bicubic:
-		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, cubicFilter, false)
-	case Lanczos:
-		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, lanczosFilter, false)
-	default:
-		return nil, fmt.Errorf("resample: unknown mode %d", mode)
-	}
-	return dst, nil
+	return resize(src, w, h, image.Rectangle{Max: image.Pt(w, h)}, mode, false)
 }
 
 // ResizePremultiplied is Resize with the colour channels filtered in
@@ -86,29 +77,68 @@ func Resize(src *raster.Image, w, h int, mode Mode) (*raster.Image, error) {
 // Bicubic and Lanczos premultiply in float64 inside the kernel (full precision);
 // Bilinear and Box premultiply in the byte domain around their kernels; Nearest
 // selects whole pixels and never blends, so it is unchanged. It returns an error
-// if w or h is not positive, or for an unknown mode.
+// in the same cases as Resize.
 func ResizePremultiplied(src *raster.Image, w, h int, mode Mode) (*raster.Image, error) {
-	if w <= 0 || h <= 0 {
+	return resize(src, w, h, image.Rectangle{Max: image.Pt(w, h)}, mode, true)
+}
+
+// ResizeWindow returns the part of Resize(src, w, h, mode) inside window, a
+// rectangle in the pixel coordinates of the w by h result: the same bytes as
+// resizing the whole and cropping it, without computing or storing the rest.
+// The returned image is window.Dx() by window.Dy(), its pixel (0, 0) being the
+// result's pixel window.Min.
+//
+// Time and memory depend on src and on the window, not on w and h, so an image
+// blown up to an absurd size by a document costs no more than what is seen of
+// it. It returns an error in the same cases as Resize, and if window is empty or
+// is not inside the w by h result.
+func ResizeWindow(src *raster.Image, w, h int, window image.Rectangle, mode Mode) (*raster.Image, error) {
+	return resize(src, w, h, window, mode, false)
+}
+
+// ResizeWindowPremultiplied is ResizeWindow for ResizePremultiplied.
+func ResizeWindowPremultiplied(src *raster.Image, w, h int, window image.Rectangle, mode Mode) (*raster.Image, error) {
+	return resize(src, w, h, window, mode, true)
+}
+
+// resize computes the part of the w by h resize of src that lies in win. A whole
+// resize is the window that covers everything.
+func resize(src *raster.Image, w, h int, win image.Rectangle, mode Mode, premultiply bool) (*raster.Image, error) {
+	switch {
+	case w <= 0 || h <= 0:
 		return nil, fmt.Errorf("resample: dimensions must be positive, got %dx%d", w, h)
+	case w > math.MaxInt32 || h > math.MaxInt32:
+		return nil, fmt.Errorf("resample: dimensions %dx%d are too large", w, h)
+	case src.W <= 0 || src.H <= 0:
+		return nil, fmt.Errorf("resample: the source is empty, %dx%d", src.W, src.H)
+	case mode < Nearest || mode > Lanczos:
+		return nil, fmt.Errorf("resample: unknown mode %d", mode)
+	case win.Empty() || !win.In(image.Rectangle{Max: image.Pt(w, h)}):
+		return nil, fmt.Errorf("resample: window %v is empty or outside the %dx%d result", win, w, h)
+	case win.Dx() > math.MaxInt/4/win.Dy():
+		return nil, fmt.Errorf("resample: a %dx%d result is too large", win.Dx(), win.Dy())
 	}
-	dst := raster.New(w, h)
+	dst := raster.New(win.Dx(), win.Dy())
 	switch mode {
 	case Nearest:
-		resizeNearest(dst.Pix, src.Pix, src.W, src.H, w, h)
-	case Bilinear:
-		pm := color.Premultiply(src.Pix)
-		resizeBilinear(dst.Pix, pm, src.W, src.H, w, h)
-		color.UnpremultiplyInPlace(dst.Pix)
-	case Box:
-		pm := color.Premultiply(src.Pix)
-		resizeArea(dst.Pix, pm, src.W, src.H, w, h)
-		color.UnpremultiplyInPlace(dst.Pix)
+		resizeNearest(dst.Pix, src.Pix, src.W, src.H, w, h, win)
+	case Bilinear, Box:
+		kernel := resizeBilinear
+		if mode == Box {
+			kernel = resizeArea
+		}
+		pix := src.Pix
+		if premultiply {
+			pix = color.Premultiply(pix)
+		}
+		kernel(dst.Pix, pix, src.W, src.H, w, h, win)
+		if premultiply {
+			color.UnpremultiplyInPlace(dst.Pix)
+		}
 	case Bicubic:
-		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, cubicFilter, true)
+		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, win, cubicFilter, premultiply)
 	case Lanczos:
-		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, lanczosFilter, true)
-	default:
-		return nil, fmt.Errorf("resample: unknown mode %d", mode)
+		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, win, lanczosFilter, premultiply)
 	}
 	return dst, nil
 }
