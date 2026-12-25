@@ -143,8 +143,6 @@ func resize(src *raster.Image, w, h int, win image.Rectangle, mode Mode, premult
 		return nil, fmt.Errorf("resample: dimensions %dx%d are too large", w, h)
 	case src.W <= 0 || src.H <= 0:
 		return nil, fmt.Errorf("resample: the source is empty, %dx%d", src.W, src.H)
-	case mode < Nearest || mode > Lanczos:
-		return nil, fmt.Errorf("resample: unknown mode %d", mode)
 	case win.Empty() || !win.In(image.Rectangle{Max: image.Pt(w, h)}):
 		return nil, fmt.Errorf("resample: window %v is empty or outside the %dx%d result", win, w, h)
 	case memoryNeeded(src.W, src.H, w, h, win, mode, premultiply) > maxMemory:
@@ -162,6 +160,8 @@ func resize(src *raster.Image, w, h int, win image.Rectangle, mode Mode, premult
 		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, win, cubicFilter, premultiply)
 	case Lanczos:
 		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, win, lanczosFilter, premultiply)
+	default:
+		return nil, fmt.Errorf("resample: unknown mode %d", mode)
 	}
 	return dst, nil
 }
