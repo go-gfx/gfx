@@ -107,8 +107,9 @@ func TestBombHugePathData(t *testing.T) {
 }
 
 func TestBombManyPathCommandsUnderTheByteCeiling(t *testing.T) {
-	// 6 MiB of commands passes MaxBytes and must still be refused, for its count.
-	d := "M0 0" + strings.Repeat("l1 1", 1_600_000)
+	// 4 MB of commands passes MaxBytes and must still be refused, for its count:
+	// one more than allowed, since all of them are built before they are counted.
+	d := "M0 0" + strings.Repeat("l1 1", DefaultMaxSegments)
 	refused(t, wrap(`<path d="`+d+`"/>`), Options{Scale: 1}, "path commands")
 }
 
