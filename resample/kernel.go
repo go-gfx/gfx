@@ -3,6 +3,8 @@ package resample
 import (
 	"image"
 	"math"
+
+	"github.com/go-gfx/gfx/color"
 )
 
 // This file holds the low-level resampling kernels operating on straight-alpha
@@ -58,16 +60,27 @@ func resizeNearest(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Recta
 // resizeBilinear scales src into dst by bilinear interpolation, sampling at the
 // centre of each destination pixel mapped back into source space with
 // clamp-to-edge addressing.
-func resizeBilinear(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rectangle) {
+//
+// With premultiply set the source rows the window reads, and only those, are
+// premultiplied into a copy, and the result is divided back.
+func resizeBilinear(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rectangle, premultiply bool) {
 	scaleX := float64(srcW) / float64(dstW)
 	scaleY := float64(srcH) / float64(dstH)
+	first := 0
+	if premultiply {
+		row := func(y int) int { return int(math.Floor((float64(y)+0.5)*scaleY - 0.5)) }
+		first = clampIndex(row(win.Min.Y), srcH)
+		last := clampIndex(row(win.Max.Y-1)+1, srcH)
+		src = color.Premultiply(src[first*srcW*4 : (last+1)*srcW*4])
+		defer color.UnpremultiplyInPlace(dst)
+	}
 	di := 0
 	for y := win.Min.Y; y < win.Max.Y; y++ {
 		fy := (float64(y)+0.5)*scaleY - 0.5
 		y0 := int(math.Floor(fy))
 		wy := fy - float64(y0)
-		y0c := clampIndex(y0, srcH)
-		y1c := clampIndex(y0+1, srcH)
+		y0c := clampIndex(y0, srcH) - first
+		y1c := clampIndex(y0+1, srcH) - first
 		for x := win.Min.X; x < win.Max.X; x++ {
 			fx := (float64(x)+0.5)*scaleX - 0.5
 			x0 := int(math.Floor(fx))
@@ -95,16 +108,22 @@ func resizeBilinear(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rect
 // is the block mean (scikit-image downscale_local_mean); enlarging it reduces to
 // nearest-neighbour.
 //
-// The scratch holds only the source rows the window reads.
-func resizeArea(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rectangle) {
+// Only the source rows the window reads are averaged, and with premultiply set
+// premultiplied first: row 0 of src and of the scratch is the first of them.
+func resizeArea(dst, src []uint8, srcW, srcH, dstW, dstH int, win image.Rectangle, premultiply bool) {
 	xs, xc, xw := boxSpans(srcW, dstW, win.Min.X, win.Max.X)
 	ys, yc, yw := boxSpans(srcH, dstH, win.Min.Y, win.Max.Y)
 	first, end := sourceRange(ys, yc)
 	winW, winH := win.Dx(), win.Dy()
+	src = src[first*srcW*4 : end*srcW*4]
+	if premultiply {
+		src = color.Premultiply(src)
+		defer color.UnpremultiplyInPlace(dst)
+	}
 
 	tmp := make([]float64, (end-first)*winW*4)
-	for y := first; y < end; y++ {
-		srcRow, tmpRow, wi := y*srcW*4, (y-first)*winW*4, 0
+	for y := 0; y < end-first; y++ {
+		srcRow, tmpRow, wi := y*srcW*4, y*winW*4, 0
 		for x := 0; x < winW; x++ {
 			var acc [4]float64
 			var sum float64

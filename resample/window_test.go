@@ -124,6 +124,112 @@ func TestResizeWindowReadsOnlyItsRows(t *testing.T) {
 	}
 }
 
+// TestPremultipliedWindowCopiesOnlyItsRows: Bilinear and Box premultiply a copy
+// of the source, which must be of the rows read and not of the whole.
+func TestPremultipliedWindowCopiesOnlyItsRows(t *testing.T) {
+	src := opaqueImage(1000, 4000, 5)
+	for _, name := range []string{"bilinear", "box"} {
+		spent := allocated(func() {
+			if _, err := ResizeWindowPremultiplied(src, 1000, 4000, image.Rect(500, 3000, 501, 3001), allModes[name]); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if spent > 1<<20 {
+			t.Errorf("%s: 1 pixel allocated %d bytes, the source is %d", name, spent, len(src.Pix))
+		}
+	}
+}
+
+// TestPremultipliedModesIgnoreHiddenColour mixes a translucent red with a fully
+// transparent green, half and half. The green must not show, and the alpha is
+// the mean.
+func TestPremultipliedModesIgnoreHiddenColour(t *testing.T) {
+	src := raster.New(2, 2)
+	for y := 0; y < 2; y++ {
+		copy(src.Pix[src.PixOffset(0, y):], []uint8{255, 0, 0, 200, 0, 255, 0, 0})
+	}
+	for name, mode := range allModes {
+		if mode == Nearest {
+			continue // it selects a pixel, it never mixes
+		}
+		got, err := ResizePremultiplied(src, 1, 1, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []uint8{255, 0, 0, 100}; !bytes.Equal(got.Pix, want) {
+			t.Errorf("%s: got %v, want %v", name, got.Pix, want)
+		}
+		straight, err := Resize(src, 1, 1, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if straight.Pix[1] == 0 {
+			t.Errorf("%s: the straight resize hides the green, so this source proves nothing", name)
+		}
+	}
+}
+
+// TestResizeRefusesTooMuchMemory: a size each side of which is allowed can still
+// need more than a slice can hold, in the result or, for a small result, in the
+// scratch of source rows by result columns.
+func TestResizeRefusesTooMuchMemory(t *testing.T) {
+	tall := raster.New(1, 1<<18)
+	for _, tc := range []struct {
+		name  string
+		src   *raster.Image
+		w, h  int
+		modes []string
+	}{
+		{"result", opaqueImage(4, 4, 1), math.MaxInt32, 1 << 20, []string{"nearest", "bilinear", "box", "bicubic", "lanczos"}},
+		{"scratch", tall, 1 << 18, 1, []string{"box", "bicubic", "lanczos"}},
+	} {
+		for variant, fn := range variants {
+			for _, name := range tc.modes {
+				got, err := fn.whole(tc.src, tc.w, tc.h, allModes[name])
+				if got != nil || err == nil || !strings.Contains(err.Error(), "too large") {
+					t.Errorf("%s, %s %s: got %v, want an error saying it is too large", tc.name, variant, name, err)
+				}
+			}
+		}
+	}
+	// Without a scratch the same small result is fine.
+	for _, mode := range []Mode{Nearest, Bilinear} {
+		if _, err := Resize(tall, 1<<18, 1, mode); err != nil {
+			t.Errorf("mode %d: %v", mode, err)
+		}
+	}
+}
+
+// TestMemoryNeededIsAnUpperBound compares the estimate the refusal rests on with
+// what is allocated.
+func TestMemoryNeededIsAnUpperBound(t *testing.T) {
+	src := randomImage(50, 400, 9)
+	for _, size := range []image.Point{{50, 400}, {500, 4}, {5, 900}, {300, 1200}, {1, 1}} {
+		for _, win := range []image.Rectangle{{Max: size}, {Min: size.Sub(image.Pt(1, 1)), Max: size}} {
+			for name, mode := range allModes {
+				var plan coeffs
+				need := memoryNeeded(src.W, src.H, size.X, size.Y, win, mode)
+				used := 4 * win.Dx() * win.Dy()
+				if mode >= Box {
+					f := lanczosFilter
+					if mode == Bicubic {
+						f = cubicFilter
+					}
+					plan = filterCoeffs(src.W, size.X, win.Min.X, win.Max.X, f)
+					used += 8 * (3*win.Dx() + cap(plan.weights))
+					plan = filterCoeffs(src.H, size.Y, win.Min.Y, win.Max.Y, f)
+					used += 8 * (3*win.Dy() + cap(plan.weights))
+					first, end := sourceRange(plan.starts, plan.counts)
+					used += 32 * (end - first) * win.Dx()
+				}
+				if need < float64(used) {
+					t.Errorf("%s to %v, window %v: %d bytes used, estimated %.0f", name, size, win, used, need)
+				}
+			}
+		}
+	}
+}
+
 func TestResizeWindowErrors(t *testing.T) {
 	src := opaqueImage(4, 4, 1)
 	const huge = math.MaxInt32

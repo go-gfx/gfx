@@ -27,7 +27,6 @@ import (
 	"image"
 	"math"
 
-	"github.com/go-gfx/gfx/color"
 	"github.com/go-gfx/gfx/raster"
 )
 
@@ -60,8 +59,9 @@ const (
 
 // Resize returns src scaled to w by h pixels using the given mode, filtering
 // each channel independently (straight alpha). It returns an error if w or h is
-// not positive or is over 1<<31 - 1, if the result is too large to address, if
-// src is empty, or for an unknown mode.
+// not positive or is over 1<<31 - 1, if the result and the working memory would
+// take more than 1 TiB (2 GiB where int has 32 bits), if src is empty, or for an
+// unknown mode.
 //
 // The result takes 4*w*h bytes. A caller whose w and h come from an untrusted
 // document, and who shows only part of the result, wants ResizeWindow.
@@ -101,6 +101,33 @@ func ResizeWindowPremultiplied(src *raster.Image, w, h int, window image.Rectang
 	return resize(src, w, h, window, mode, true)
 }
 
+// maxMemory is the most bytes a resize may take: 1 TiB, or what an int counts
+// where it has 32 bits. Under it no length computed by the kernels overflows an
+// int.
+const maxMemory = min(math.MaxInt, 1<<40)
+
+// memoryNeeded bounds from above the bytes a resize allocates: the result, and
+// for the separable modes the sampling plan of each axis and the float64 scratch
+// between the two passes. It is a float64 because the products can exceed 64
+// bits.
+//
+// The plans are sized for Lanczos, the widest filter: three source pixels each
+// side, times the reduction factor.
+func memoryNeeded(srcW, srcH, w, h int, win image.Rectangle, mode Mode) float64 {
+	winW, winH := float64(win.Dx()), float64(win.Dy())
+	result := 4 * winW * winH
+	if mode < Box {
+		return result
+	}
+	scaleX, scaleY := float64(srcW)/float64(w), float64(srcH)/float64(h)
+	tapsX := 2*math.Ceil(3*max(scaleX, 1)) + 1
+	tapsY := 2*math.Ceil(3*max(scaleY, 1)) + 1
+	// Three ints an index, then its weights.
+	plans := 8 * (winW*(3+tapsX) + winH*(3+tapsY))
+	rows := min(float64(srcH), winH*scaleY+tapsY)
+	return result + plans + 32*rows*winW
+}
+
 // resize computes the part of the w by h resize of src that lies in win. A whole
 // resize is the window that covers everything.
 func resize(src *raster.Image, w, h int, win image.Rectangle, mode Mode, premultiply bool) (*raster.Image, error) {
@@ -115,26 +142,17 @@ func resize(src *raster.Image, w, h int, win image.Rectangle, mode Mode, premult
 		return nil, fmt.Errorf("resample: unknown mode %d", mode)
 	case win.Empty() || !win.In(image.Rectangle{Max: image.Pt(w, h)}):
 		return nil, fmt.Errorf("resample: window %v is empty or outside the %dx%d result", win, w, h)
-	case win.Dx() > math.MaxInt/4/win.Dy():
-		return nil, fmt.Errorf("resample: a %dx%d result is too large", win.Dx(), win.Dy())
+	case memoryNeeded(src.W, src.H, w, h, win, mode) > maxMemory:
+		return nil, fmt.Errorf("resample: a %dx%d result from a %dx%d source is too large", win.Dx(), win.Dy(), src.W, src.H)
 	}
 	dst := raster.New(win.Dx(), win.Dy())
 	switch mode {
 	case Nearest:
 		resizeNearest(dst.Pix, src.Pix, src.W, src.H, w, h, win)
-	case Bilinear, Box:
-		kernel := resizeBilinear
-		if mode == Box {
-			kernel = resizeArea
-		}
-		pix := src.Pix
-		if premultiply {
-			pix = color.Premultiply(pix)
-		}
-		kernel(dst.Pix, pix, src.W, src.H, w, h, win)
-		if premultiply {
-			color.UnpremultiplyInPlace(dst.Pix)
-		}
+	case Bilinear:
+		resizeBilinear(dst.Pix, src.Pix, src.W, src.H, w, h, win, premultiply)
+	case Box:
+		resizeArea(dst.Pix, src.Pix, src.W, src.H, w, h, win, premultiply)
 	case Bicubic:
 		resampleFiltered(dst.Pix, src.Pix, src.W, src.H, w, h, win, cubicFilter, premultiply)
 	case Lanczos:
