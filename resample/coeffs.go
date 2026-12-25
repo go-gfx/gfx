@@ -82,7 +82,7 @@ func boxSpans(srcN, dstN, from, to int) (starts, counts []int, weights []float64
 	scale := float64(srcN) / float64(dstN)
 	starts = make([]int, to-from)
 	counts = make([]int, to-from)
-	weights = make([]float64, 0, to-from+srcN)
+	total := 0
 	for i := range starts {
 		lo := float64(from+i) * scale
 		hi := lo + scale
@@ -92,7 +92,14 @@ func boxSpans(srcN, dstN, from, to int) (starts, counts []int, weights []float64
 		i0 := int(math.Floor(lo))
 		i1 := max(min(int(math.Ceil(hi)), srcN), i0+1)
 		starts[i], counts[i] = i0, i1-i0
-		for j := i0; j < i1; j++ {
+		total += i1 - i0
+	}
+	// Counted first, so that a window of a wide source takes no more than it reads.
+	weights = make([]float64, 0, total)
+	for i, i0 := range starts {
+		lo := float64(from+i) * scale
+		hi := lo + scale
+		for j := i0; j < i0+counts[i]; j++ {
 			weights = append(weights, math.Min(hi, float64(j+1))-math.Max(lo, float64(j)))
 		}
 	}

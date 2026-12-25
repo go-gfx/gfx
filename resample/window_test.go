@@ -201,29 +201,45 @@ func TestResizeRefusesTooMuchMemory(t *testing.T) {
 }
 
 // TestMemoryNeededIsAnUpperBound compares the estimate the refusal rests on with
-// what is allocated.
+// what a resize really allocates. Each case makes a different slice the large
+// one.
 func TestMemoryNeededIsAnUpperBound(t *testing.T) {
-	src := randomImage(50, 400, 9)
-	for _, size := range []image.Point{{50, 400}, {500, 4}, {5, 900}, {300, 1200}, {1, 1}} {
-		for _, win := range []image.Rectangle{{Max: size}, {Min: size.Sub(image.Pt(1, 1)), Max: size}} {
+	// The runtime rounds a slice up, by an eighth at most or to a whole page, and
+	// a goroutine costs a little too.
+	const slack = 1 << 17
+	for _, tc := range []struct {
+		name       string
+		srcW, srcH int
+		w, h       int
+		corner     bool // only the last pixel, else the whole
+	}{
+		{"result", 50, 40, 900, 1200, false},
+		{"reduction", 500, 400, 50, 40, false},
+		{"one pixel of a wide source", 1000000, 1, 2000000, 1, true},
+		{"premultiplied copy", 2000, 2000, 1, 1, false},
+		{"accumulator", 1000, 1, 100000, 1, false},
+		{"scratch", 1, 400, 1000, 1, false},
+	} {
+		src := opaqueImage(tc.srcW, tc.srcH, 9)
+		win := image.Rect(0, 0, tc.w, tc.h)
+		if tc.corner {
+			win.Min = win.Max.Sub(image.Pt(1, 1))
+		}
+		for variant, fn := range variants {
 			for name, mode := range allModes {
-				var plan coeffs
-				need := memoryNeeded(src.W, src.H, size.X, size.Y, win, mode)
-				used := 4 * win.Dx() * win.Dy()
-				if mode >= Box {
-					f := lanczosFilter
-					if mode == Bicubic {
-						f = cubicFilter
+				need := memoryNeeded(tc.srcW, tc.srcH, tc.w, tc.h, win, mode, variant == "premultiplied")
+				used := float64(allocated(func() {
+					if _, err := fn.window(src, tc.w, tc.h, win, mode); err != nil {
+						t.Fatal(err)
 					}
-					plan = filterCoeffs(src.W, size.X, win.Min.X, win.Max.X, f)
-					used += 8 * (3*win.Dx() + cap(plan.weights))
-					plan = filterCoeffs(src.H, size.Y, win.Min.Y, win.Max.Y, f)
-					used += 8 * (3*win.Dy() + cap(plan.weights))
-					first, end := sourceRange(plan.starts, plan.counts)
-					used += 32 * (end - first) * win.Dx()
+				}))
+				if used > need*1.125+slack {
+					t.Errorf("%s, %s %s: %.0f bytes allocated, estimated %.0f", tc.name, variant, name, used, need)
 				}
-				if need < float64(used) {
-					t.Errorf("%s to %v, window %v: %d bytes used, estimated %.0f", name, size, win, used, need)
+				// The scratch has a row for each source row, however far the filter
+				// reaches past the edge: counting more would refuse what fits.
+				if tc.name == "scratch" && need > 2*used+slack {
+					t.Errorf("%s, %s %s: estimated %.0f for %.0f bytes allocated", tc.name, variant, name, need, used)
 				}
 			}
 		}
