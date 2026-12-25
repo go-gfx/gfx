@@ -204,27 +204,26 @@ func TestResizeRefusesTooMuchMemory(t *testing.T) {
 // what a resize really allocates. Each case makes a different slice the large
 // one.
 func TestMemoryNeededIsAnUpperBound(t *testing.T) {
-	// The runtime rounds a slice up, by an eighth at most or to a whole page, and
-	// a goroutine costs a little too.
+	// The runtime rounds a slice up to its size class or to a whole page, and a
+	// goroutine costs a little too.
 	const slack = 1 << 17
 	for _, tc := range []struct {
 		name       string
 		srcW, srcH int
 		w, h       int
-		corner     bool // only the last pixel, else the whole
+		win        image.Rectangle
 	}{
-		{"result", 50, 40, 900, 1200, false},
-		{"reduction", 500, 400, 50, 40, false},
-		{"one pixel of a wide source", 1000000, 1, 2000000, 1, true},
-		{"premultiplied copy", 2000, 2000, 1, 1, false},
-		{"accumulator", 1000, 1, 100000, 1, false},
-		{"scratch", 1, 400, 1000, 1, false},
+		{"result", 50, 40, 900, 1200, image.Rect(0, 0, 900, 1200)},
+		{"reduction", 500, 400, 50, 40, image.Rect(0, 0, 50, 40)},
+		{"one pixel of a wide source", 1000000, 1, 2000000, 1, image.Rect(1999999, 0, 2000000, 1)},
+		{"premultiplied copy", 2000, 2000, 1, 1, image.Rect(0, 0, 1, 1)},
+		{"accumulator", 1000, 1, 100000, 1, image.Rect(0, 0, 100000, 1)},
+		{"scratch", 1, 400, 1000, 1, image.Rect(0, 0, 1000, 1)},
+		{"vertical weights", 1, 100000, 1, 50000, image.Rect(0, 0, 1, 50000)},
+		{"scratch rows of one result row", 10, 400, 100000, 400, image.Rect(0, 200, 100000, 201)},
+		{"an accumulator for each worker", 1, 1, 100000, 64, image.Rect(0, 0, 100000, 64)},
 	} {
-		src := opaqueImage(tc.srcW, tc.srcH, 9)
-		win := image.Rect(0, 0, tc.w, tc.h)
-		if tc.corner {
-			win.Min = win.Max.Sub(image.Pt(1, 1))
-		}
+		src, win := opaqueImage(tc.srcW, tc.srcH, 9), tc.win
 		for variant, fn := range variants {
 			for name, mode := range allModes {
 				need := memoryNeeded(tc.srcW, tc.srcH, tc.w, tc.h, win, mode, variant == "premultiplied")
