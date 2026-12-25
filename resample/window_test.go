@@ -169,6 +169,20 @@ func TestPremultipliedModesIgnoreHiddenColour(t *testing.T) {
 	}
 }
 
+// wantRefusal fails the test unless call returns an error saying want. A panic is
+// a failure like another: what a refusal is for is that the caller gets an error.
+func wantRefusal(t *testing.T, name, want string, call func() (*raster.Image, error)) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%s: panic: %v, want an error saying %q", name, r, want)
+		}
+	}()
+	if got, err := call(); got != nil || err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("%s: got %v, want an error saying %q", name, err, want)
+	}
+}
+
 // TestResizeRefusesTooMuchMemory: a size each side of which is allowed can still
 // need more than a slice can hold, in the result or, for a small result, in the
 // scratch of source rows by result columns.
@@ -185,9 +199,13 @@ func TestResizeRefusesTooMuchMemory(t *testing.T) {
 	} {
 		for variant, fn := range variants {
 			for _, name := range tc.modes {
-				got, err := fn.whole(tc.src, tc.w, tc.h, allModes[name])
-				if got != nil || err == nil || !strings.Contains(err.Error(), "too large") {
-					t.Errorf("%s, %s %s: got %v, want an error saying it is too large", tc.name, variant, name, err)
+				wantRefusal(t, tc.name+", "+variant+" "+name, "too large", func() (*raster.Image, error) {
+					return fn.whole(tc.src, tc.w, tc.h, allModes[name])
+				})
+				if t.Failed() {
+					// No slice can hold the result, so accepting it only panics. The
+					// scratch would really be allocated: do not go on to it.
+					return
 				}
 			}
 		}
@@ -270,16 +288,13 @@ func TestResizeWindowErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for variant, fn := range variants {
-				got, err := fn.window(tc.src, tc.w, tc.h, tc.win, tc.mode)
-				if got != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Errorf("%s: got %v, %v, want an error saying %q", variant, got, err, tc.want)
-				}
+				wantRefusal(t, variant, tc.want, func() (*raster.Image, error) {
+					return fn.window(tc.src, tc.w, tc.h, tc.win, tc.mode)
+				})
 			}
 		})
 	}
-	if _, err := Resize(src, huge, huge, Nearest); err == nil {
-		t.Error("Resize accepted a result no slice can hold")
-	}
+	wantRefusal(t, "Resize", "too large", func() (*raster.Image, error) { return Resize(src, huge, huge, Nearest) })
 }
 
 // TestResizeRefusesOver31Bits: past 1<<31 the index products no longer fit 64
