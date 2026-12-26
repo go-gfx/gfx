@@ -127,10 +127,10 @@ func TestResizeWindowReadsOnlyItsRows(t *testing.T) {
 // TestPremultipliedWindowCopiesOnlyItsRows: Bilinear and Box premultiply a copy
 // of the source, which must be of the rows read and not of the whole.
 func TestPremultipliedWindowCopiesOnlyItsRows(t *testing.T) {
-	src := opaqueImage(1000, 4000, 5)
+	src := opaqueImage(500, 2000, 5)
 	for _, name := range []string{"bilinear", "box"} {
 		spent := allocated(func() {
-			if _, err := ResizeWindowPremultiplied(src, 1000, 4000, image.Rect(500, 3000, 501, 3001), allModes[name]); err != nil {
+			if _, err := ResizeWindowPremultiplied(src, 500, 2000, image.Rect(250, 1500, 251, 1501), allModes[name]); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -223,7 +223,9 @@ func TestResizeRefusesTooMuchMemory(t *testing.T) {
 // one.
 func TestMemoryNeededIsAnUpperBound(t *testing.T) {
 	// The runtime rounds a slice up to its size class or to a whole page, and a
-	// goroutine costs a little too.
+	// goroutine costs a little too. The sizes are the smallest that dwarf this:
+	// each case runs in every mode, and CI counts every pixel under the race
+	// detector.
 	const slack = 1 << 17
 	for _, tc := range []struct {
 		name       string
@@ -231,15 +233,15 @@ func TestMemoryNeededIsAnUpperBound(t *testing.T) {
 		w, h       int
 		win        image.Rectangle
 	}{
-		{"result", 50, 40, 900, 1200, image.Rect(0, 0, 900, 1200)},
+		{"result", 50, 40, 200, 300, image.Rect(0, 0, 200, 300)},
 		{"reduction", 500, 400, 50, 40, image.Rect(0, 0, 50, 40)},
-		{"one pixel of a wide source", 1000000, 1, 2000000, 1, image.Rect(1999999, 0, 2000000, 1)},
-		{"premultiplied copy", 2000, 2000, 1, 1, image.Rect(0, 0, 1, 1)},
-		{"accumulator", 1000, 1, 100000, 1, image.Rect(0, 0, 100000, 1)},
+		{"one pixel of a wide source", 100000, 1, 200000, 1, image.Rect(199999, 0, 200000, 1)},
+		{"premultiplied copy", 400, 400, 1, 1, image.Rect(0, 0, 1, 1)},
+		{"accumulator", 1000, 1, 30000, 1, image.Rect(0, 0, 30000, 1)},
 		{"scratch", 1, 400, 1000, 1, image.Rect(0, 0, 1000, 1)},
-		{"vertical weights", 1, 100000, 1, 50000, image.Rect(0, 0, 1, 50000)},
-		{"scratch rows of one result row", 10, 400, 100000, 400, image.Rect(0, 200, 100000, 201)},
-		{"an accumulator for each worker", 1, 1, 100000, 64, image.Rect(0, 0, 100000, 64)},
+		{"vertical weights", 1, 20000, 1, 10000, image.Rect(0, 0, 1, 10000)},
+		{"scratch rows of one result row", 10, 400, 20000, 400, image.Rect(0, 200, 20000, 201)},
+		{"an accumulator for each worker", 1, 1, 20000, 8, image.Rect(0, 0, 20000, 8)},
 	} {
 		src, win := opaqueImage(tc.srcW, tc.srcH, 9), tc.win
 		for variant, fn := range variants {
